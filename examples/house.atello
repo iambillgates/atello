@@ -1,0 +1,77 @@
+# European house — ported from forma v4 (house.forma) to Atello-Pipe 0.1.
+# Bricks: individual running-bond bricks; openings handled by OMISSION
+# (atello v1 has no boolean cut). Brick/tile position lists were emitted
+# by gen_house.py — see that file to regenerate.
+
+# --- CORE: dark mortar wall, bricks sit proud of it ---
+core = box(5.0, 4.0, 3.0) | move(0, 0, 1.5) | mat("mortar_dark", color=(0.32, 0.29, 0.25), metallic=0.0, roughness=0.95)
+
+# --- BRICK WALLS: brick 0.48 x 0.1 x 0.24, pitch 0.5 x 0.26, running bond ---
+_brick = box(0.48, 0.1, 0.24)
+_half = box(0.24, 0.1, 0.24)
+_brickS = box(0.1, 0.48, 0.24)
+_halfS = box(0.1, 0.24, 0.24)
+bricks_E_front = _brick | move(-2.25, -2, 0.48) | add(_brick, at=[(-1.75, -2, 0.48), (-1.25, -2, 0.48), (-0.75, -2, 0.48), (0.75, -2, 0.48), (1.25, -2, 0.48), (1.75, -2, 0.48), (2.25, -2, 0.48), (-2.25, -2, 1), (-0.75, -2, 1), (0.75, -2, 1), (2.25, -2, 1), (-2.25, -2, 1.52), (-0.75, -2, 1.52), (0.75, -2, 1.52), (2.25, -2, 1.52), (-2.25, -2, 2.04), (-0.75, -2, 2.04), (0.75, -2, 2.04), (2.25, -2, 2.04), (-2.25, -2, 2.56), (-1.75, -2, 2.56), (-1.25, -2, 2.56), (-0.75, -2, 2.56), (-0.25, -2, 2.56), (0.25, -2, 2.56), (0.75, -2, 2.56), (1.25, -2, 2.56), (1.75, -2, 2.56), (2.25, -2, 2.56)]) | mat("brick_a", color=(0.6, 0.36, 0.25), metallic=0.0, roughness=0.95)
+bricks_O_front = _brick | move(-2, -2, 0.74) | add(_brick, at=[(-1.5, -2, 0.74), (-1, -2, 0.74), (1, -2, 0.74), (1.5, -2, 0.74), (2, -2, 0.74), (-1, -2, 1.26), (1, -2, 1.26), (-1, -2, 1.78), (1, -2, 1.78), (-1, -2, 2.3), (-0.5, -2, 2.3), (0, -2, 2.3), (0.5, -2, 2.3), (1, -2, 2.3), (-2, -2, 2.82), (-1.5, -2, 2.82), (-1, -2, 2.82), (-0.5, -2, 2.82), (0, -2, 2.82), (0.5, -2, 2.82), (1, -2, 2.82), (1.5, -2, 2.82), (2, -2, 2.82)]) | add(_half, at=[(-2.38, -2, 0.74), (2.38, -2, 0.74), (-2.38, -2, 1.26), (2.38, -2, 1.26), (-2.38, -2, 1.78), (2.38, -2, 1.78), (-2.38, -2, 2.3), (2.38, -2, 2.3), (-2.38, -2, 2.82), (2.38, -2, 2.82)]) | mat("brick_b", color=(0.47, 0.28, 0.19), metallic=0.0, roughness=0.95)
+bricks_E_back = _brick | move(-2.25, 2, 0.48) | add(_brick, at=[(-1.75, 2, 0.48), (-1.25, 2, 0.48), (-0.75, 2, 0.48), (-0.25, 2, 0.48), (0.25, 2, 0.48), (0.75, 2, 0.48), (1.25, 2, 0.48), (1.75, 2, 0.48), (2.25, 2, 0.48), (-2.25, 2, 1), (-1.75, 2, 1), (-1.25, 2, 1), (-0.75, 2, 1), (-0.25, 2, 1), (0.25, 2, 1), (0.75, 2, 1), (1.25, 2, 1), (1.75, 2, 1), (2.25, 2, 1), (-2.25, 2, 1.52), (-1.75, 2, 1.52), (-1.25, 2, 1.52), (-0.75, 2, 1.52), (-0.25, 2, 1.52), (0.25, 2, 1.52), (0.75, 2, 1.52), (1.25, 2, 1.52), (1.75, 2, 1.52), (2.25, 2, 1.52), (-2.25, 2, 2.04), (-1.75, 2, 2.04), (-1.25, 2, 2.04), (-0.75, 2, 2.04), (-0.25, 2, 2.04), (0.25, 2, 2.04), (0.75, 2, 2.04), (1.25, 2, 2.04), (1.75, 2, 2.04), (2.25, 2, 2.04), (-2.25, 2, 2.56), (-1.75, 2, 2.56), (-1.25, 2, 2.56), (-0.75, 2, 2.56), (-0.25, 2, 2.56), (0.25, 2, 2.56), (0.75, 2, 2.56), (1.25, 2, 2.56), (1.75, 2, 2.56), (2.25, 2, 2.56)]) | mat("brick_a", color=(0.6, 0.36, 0.25), metallic=0.0, roughness=0.95)
+bricks_O_back = _brick | move(-2, 2, 0.74) | add(_brick, at=[(-1.5, 2, 0.74), (-1, 2, 0.74), (-0.5, 2, 0.74), (0, 2, 0.74), (0.5, 2, 0.74), (1, 2, 0.74), (1.5, 2, 0.74), (2, 2, 0.74), (-2, 2, 1.26), (-1.5, 2, 1.26), (-1, 2, 1.26), (-0.5, 2, 1.26), (0, 2, 1.26), (0.5, 2, 1.26), (1, 2, 1.26), (1.5, 2, 1.26), (2, 2, 1.26), (-2, 2, 1.78), (-1.5, 2, 1.78), (-1, 2, 1.78), (-0.5, 2, 1.78), (0, 2, 1.78), (0.5, 2, 1.78), (1, 2, 1.78), (1.5, 2, 1.78), (2, 2, 1.78), (-2, 2, 2.3), (-1.5, 2, 2.3), (-1, 2, 2.3), (-0.5, 2, 2.3), (0, 2, 2.3), (0.5, 2, 2.3), (1, 2, 2.3), (1.5, 2, 2.3), (2, 2, 2.3), (-2, 2, 2.82), (-1.5, 2, 2.82), (-1, 2, 2.82), (-0.5, 2, 2.82), (0, 2, 2.82), (0.5, 2, 2.82), (1, 2, 2.82), (1.5, 2, 2.82), (2, 2, 2.82)]) | add(_half, at=[(-2.38, 2, 0.74), (2.38, 2, 0.74), (-2.38, 2, 1.26), (2.38, 2, 1.26), (-2.38, 2, 1.78), (2.38, 2, 1.78), (-2.38, 2, 2.3), (2.38, 2, 2.3), (-2.38, 2, 2.82), (2.38, 2, 2.82)]) | mat("brick_b", color=(0.47, 0.28, 0.19), metallic=0.0, roughness=0.95)
+_se_px = _brickS | move(2.5, -1.75, 0.48) | add(_brickS, at=[(2.5, -1.25, 0.48), (2.5, -0.75, 0.48), (2.5, -0.25, 0.48), (2.5, 0.25, 0.48), (2.5, 0.75, 0.48), (2.5, 1.25, 0.48), (2.5, 1.75, 0.48), (2.5, -1.75, 1), (2.5, -1.25, 1), (2.5, -0.75, 1), (2.5, 0.75, 1), (2.5, 1.25, 1), (2.5, 1.75, 1), (2.5, -1.75, 1.52), (2.5, -1.25, 1.52), (2.5, -0.75, 1.52), (2.5, 0.75, 1.52), (2.5, 1.25, 1.52), (2.5, 1.75, 1.52), (2.5, -1.75, 2.04), (2.5, -1.25, 2.04), (2.5, -0.75, 2.04), (2.5, 0.75, 2.04), (2.5, 1.25, 2.04), (2.5, 1.75, 2.04), (2.5, -1.75, 2.56), (2.5, -1.25, 2.56), (2.5, -0.75, 2.56), (2.5, -0.25, 2.56), (2.5, 0.25, 2.56), (2.5, 0.75, 2.56), (2.5, 1.25, 2.56), (2.5, 1.75, 2.56)])
+_se_nx = _se_px | mirror("x")
+bricks_SE = _se_px | add(_se_nx) | mat("brick_a", color=(0.6, 0.36, 0.25), metallic=0.0, roughness=0.95)
+_so_px = _brickS | move(2.5, -1.5, 0.74) | add(_brickS, at=[(2.5, -1, 0.74), (2.5, -0.5, 0.74), (2.5, 0, 0.74), (2.5, 0.5, 0.74), (2.5, 1, 0.74), (2.5, 1.5, 0.74), (2.5, -1.5, 1.26), (2.5, -1, 1.26), (2.5, 1, 1.26), (2.5, 1.5, 1.26), (2.5, -1.5, 1.78), (2.5, -1, 1.78), (2.5, 1, 1.78), (2.5, 1.5, 1.78), (2.5, -1.5, 2.3), (2.5, -1, 2.3), (2.5, 1, 2.3), (2.5, 1.5, 2.3), (2.5, -1.5, 2.82), (2.5, -1, 2.82), (2.5, -0.5, 2.82), (2.5, 0, 2.82), (2.5, 0.5, 2.82), (2.5, 1, 2.82), (2.5, 1.5, 2.82)]) | add(_halfS, at=[(2.5, -1.88, 0.74), (2.5, 1.88, 0.74), (2.5, -1.88, 1.26), (2.5, 1.88, 1.26), (2.5, -1.88, 1.78), (2.5, 1.88, 1.78), (2.5, -1.88, 2.3), (2.5, 1.88, 2.3), (2.5, -1.88, 2.82), (2.5, 1.88, 2.82)])
+_so_nx = _so_px | mirror("x")
+bricks_SO = _so_px | add(_so_nx) | mat("brick_b", color=(0.47, 0.28, 0.19), metallic=0.0, roughness=0.95)
+
+# --- PLINTH: one course of individual stone blocks, proud of the brick face ---
+_pblock = box(0.49, 0.2, 0.36)
+_pblockS = box(0.2, 0.49, 0.36)
+_plinth_f = _pblock | array(10, step=(0.51, 0, 0)) | move(-2.295, -2.0, 0.18)
+_plinth_f_m = _plinth_f | mirror("y")
+plinth_fb = _plinth_f | add(_plinth_f_m) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+_plinth_s = _pblockS | array(8, step=(0, 0.5, 0)) | move(2.5, -1.75, 0.18)
+_plinth_s_m = _plinth_s | mirror("x")
+plinth_sides = _plinth_s | add(_plinth_s_m) | mat("stone_dark", color=(0.55, 0.55, 0.53), metallic=0.0, roughness=0.95)
+
+# --- ROOF: slab, fascia, 226 tiles, ridge ---
+roof = extrude2d([(-2.75, 0), (2.75, 0), (0, 1.6)], 0, 4.4) | rot(90, 0, 0) | move(0, 2.2, 3.0) | mat("roof_terracotta", color=(0.62, 0.30, 0.20), metallic=0.0, roughness=0.85)
+fascia = box(0.08, 4.5, 0.18) | move(2.78, 0, 3.02) | add(box(0.08, 4.5, 0.18), at=[(-2.78, 0, 3.02)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+_tile = box(0.5, 0.32, 0.04) | rot(0, 30.2, 0)
+_row_even = _tile | array(13, step=(0, 0.34, 0))
+_row_odd = _tile | array(12, step=(0, 0.34, 0))
+_tiles_px_even = _row_even | move(2.604, -2.03, 3.097) | add(_row_even, at=[(2.019, -2.03, 3.483), (1.434, -2.03, 3.869), (0.849, -2.03, 4.255), (0.264, -2.03, 4.641)])
+_tiles_px_odd = _row_odd | move(2.311, -1.86, 3.29) | add(_row_odd, at=[(1.726, -1.86, 3.676), (1.141, -1.86, 4.062), (0.556, -1.86, 4.448)])
+_tiles_nx_even = _tiles_px_even | mirror("x")
+tiles_even = _tiles_px_even | add(_tiles_nx_even) | mat("terra_a", color=(0.62, 0.30, 0.20), metallic=0.0, roughness=0.9)
+_tiles_nx_odd = _tiles_px_odd | mirror("x")
+tiles_odd = _tiles_px_odd | add(_tiles_nx_odd) | mat("terra_b", color=(0.55, 0.26, 0.17), metallic=0.0, roughness=0.9)
+ridge_cap = cyl(0.15, 4.4, segs=16, axis="y") | move(0, 0, 4.62) | mat("roof_terracotta", color=(0.62, 0.30, 0.20), metallic=0.0, roughness=0.85)
+
+# --- DOOR (front; planks shifted out so they clear the brick face at y=-2.05) ---
+door_frame = box(1.1, 0.1, 2.1) | move(0, -2.03, 1.05) | mat("wood_light", color=(0.65, 0.50, 0.32), metallic=0.0, roughness=0.8)
+_door_plank = box(0.2, 0.08, 1.9)
+door_planks_light = _door_plank | move(-0.33, -2.06, 0.95) | add(_door_plank, at=[(0.11, -2.06, 0.95)]) | mat("wood_light", color=(0.65, 0.50, 0.32), metallic=0.0, roughness=0.8)
+door_planks_dark = _door_plank | move(-0.11, -2.06, 0.95) | add(_door_plank, at=[(0.33, -2.06, 0.95)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+door_ledge = box(0.9, 0.04, 0.12) | move(0, -2.11, 0.35) | add(box(0.9, 0.04, 0.12), at=[(0, -2.11, 1.55)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+door_brace = box(1.9, 0.04, 0.12) | rot(0, -64.6, 0) | move(0, -2.11, 0.95) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+door_handle = sphere(0.05, segs=48) | move(0.32, -2.09, 0.95) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+step = box(1.2, 0.4, 0.15) | move(0, -2.15, 0.075) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+
+# --- WINDOWS front (glass + shutters + mullions shifted out past the brick face) ---
+win_frame_front = box(1.0, 0.1, 1.2) | move(1.6, -2.03, 1.7) | add(box(1.0, 0.1, 1.2), at=[(-1.6, -2.03, 1.7)]) | mat("wood_light", color=(0.65, 0.50, 0.32), metallic=0.0, roughness=0.8)
+win_glass_front = box(0.8, 0.06, 1.0) | move(1.6, -2.07, 1.7) | add(box(0.8, 0.06, 1.0), at=[(-1.6, -2.07, 1.7)]) | mat("glass_warm", color=(1.0, 0.85, 0.5), metallic=0.0, roughness=0.2)
+_shut_slat = box(0.35, 0.05, 0.22)
+_shut_row = _shut_slat | array(4, step=(0, 0, 0.26))
+shutters = _shut_row | move(1.005, -2.08, 1.31) | add(_shut_row, at=[(2.195, -2.08, 1.31), (-1.005, -2.08, 1.31), (-2.195, -2.08, 1.31)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+mullion_v = box(0.05, 0.02, 1.0) | move(1.6, -2.11, 1.7) | add(box(0.05, 0.02, 1.0), at=[(-1.6, -2.11, 1.7)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+mullion_h = box(0.8, 0.02, 0.05) | move(1.6, -2.11, 1.7) | add(box(0.8, 0.02, 0.05), at=[(-1.6, -2.11, 1.7)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+win_sill_front = box(1.1, 0.12, 0.08) | move(1.6, -2.06, 1.06) | add(box(1.1, 0.12, 0.08), at=[(-1.6, -2.06, 1.06)]) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+
+# --- WINDOWS sides (glass shifted out past the brick face at x=+-2.55) ---
+win_frame_side = box(0.1, 1.0, 1.2) | move(2.53, 0, 1.7) | add(box(0.1, 1.0, 1.2), at=[(-2.53, 0, 1.7)]) | mat("wood_light", color=(0.65, 0.50, 0.32), metallic=0.0, roughness=0.8)
+win_glass_side = box(0.06, 0.8, 1.0) | move(2.57, 0, 1.7) | add(box(0.06, 0.8, 1.0), at=[(-2.57, 0, 1.7)]) | mat("glass_warm", color=(1.0, 0.85, 0.5), metallic=0.0, roughness=0.2)
+win_sill_side = box(0.12, 1.1, 0.08) | move(2.56, 0, 1.06) | add(box(0.12, 1.1, 0.08), at=[(-2.56, 0, 1.06)]) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+
+# --- CHIMNEY ---
+chimney = box(0.5, 0.5, 1.2) | move(1.5, 0, 4.3) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+chimney_cap = box(0.65, 0.65, 0.1) | move(1.5, 0, 4.95) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+chimney_pot = cyl(0.12, 0.25, segs=48) | move(1.5, 0, 5.12) | mat("roof_terracotta", color=(0.62, 0.30, 0.20), metallic=0.0, roughness=0.85)

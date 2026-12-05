@@ -1,0 +1,31 @@
+# Park bench — ported from forma v4 (forma-european-settlement/bench.forma).
+# 1:1 port: every dimension, position, colour, metallic and roughness matches
+# the forma source. 11 exported parts. No forma detail omitted — all bench
+# geometry is boxes/cylinders, fully expressible in atello v1.
+
+# Seat slats (4, 0.03 gaps, alternating light/dark), slat box(1.8, 0.09, 0.06) at z=0.45
+slats_light = box(1.8, 0.09, 0.06) | move(0, -0.18, 0.45) | add(box(1.8, 0.09, 0.06), at=[(0, 0.06, 0.45)]) | mat("wood_light", color=(0.72, 0.55, 0.32), metallic=0.0, roughness=0.75)
+slats_dark = box(1.8, 0.09, 0.06) | move(0, -0.06, 0.45) | add(box(1.8, 0.09, 0.06), at=[(0, 0.18, 0.45)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+
+# Back slats (3, tilted back 12 deg), slat box(1.8, 0.06, 0.14)
+back_slat1 = box(1.8, 0.06, 0.14) | rot(-12, 0, 0) | move(0, -0.22, 0.60) | mat("wood_light", color=(0.72, 0.55, 0.32), metallic=0.0, roughness=0.75)
+back_slat2 = box(1.8, 0.06, 0.14) | rot(-12, 0, 0) | move(0, -0.22, 0.78) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+back_slat3 = box(1.8, 0.06, 0.14) | rot(-12, 0, 0) | move(0, -0.22, 0.96) | mat("wood_light", color=(0.72, 0.55, 0.32), metallic=0.0, roughness=0.75)
+
+# Legs (4), box(0.06, 0.06, 0.45), span z 0..0.45
+legs = box(0.06, 0.06, 0.45) | move(0.8, 0.18, 0.225) | add(box(0.06, 0.06, 0.45), at=[(-0.8, 0.18, 0.225), (0.8, -0.18, 0.225), (-0.8, -0.18, 0.225)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+
+# Crossbar between the legs
+crossbar = box(1.6, 0.05, 0.05) | move(0, 0, 0.22) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+
+# Armrests (2), box(0.06, 0.45, 0.05) at z=0.72
+armrest = box(0.06, 0.45, 0.05) | move(0.85, 0, 0.72) | add(box(0.06, 0.45, 0.05), at=[(-0.85, 0, 0.72)]) | mat("wood", color=(0.55, 0.38, 0.22), metallic=0.0, roughness=0.8)
+
+# Arm grooves: thin dark strip on top of each armrest
+arm_groove = box(0.045, 0.43, 0.02) | move(0.85, 0, 0.755) | add(box(0.045, 0.43, 0.02), at=[(-0.85, 0, 0.755)]) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.85)
+
+# Arm posts (2), box(0.05, 0.05, 0.28)
+arm_post = box(0.05, 0.05, 0.28) | move(0.85, 0.18, 0.58) | add(box(0.05, 0.05, 0.28), at=[(-0.85, 0.18, 0.58)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+
+# Bolts (4): small cylinders on the seat at the leg positions
+bolts = cyl(0.02, 0.02, segs=16) | move(0.8, 0.18, 0.48) | add(cyl(0.02, 0.02, segs=16), at=[(-0.8, 0.18, 0.48), (0.8, -0.18, 0.48), (-0.8, -0.18, 0.48)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.35)

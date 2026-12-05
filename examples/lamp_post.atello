@@ -1,0 +1,20 @@
+# Street lamp post — ported from forma lamp_post.forma (v2).
+# ~3.59 m tall, 11 parts. Dark metal post, amber glass lamp head with
+# frame ribs, trim rings, glow, cap + finial.
+# Forma torus() has no atello v1 equivalent, so each ring is a revolve of a
+# closed circle profile (8 points + first point repeated), centred at z=0
+# in the profile and moved to its forma z. Forma radial() for the ribs is
+# replaced by an explicit add() with the 4 positions written out.
+
+base = cyl(0.18, 0.25, segs=64) | move(0, 0, 0.125) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+base_trim = revolve([(0.20, 0.0), (0.194142, 0.014142), (0.18, 0.02), (0.165858, 0.014142), (0.16, 0.0), (0.165858, -0.014142), (0.18, -0.02), (0.194142, -0.014142), (0.20, 0.0)], segs=48) | move(0, 0, 0.25) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.35)
+post = cyl(0.08, 2.8, segs=64) | move(0, 0, 1.65) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+post_collar = revolve([(0.11, 0.0), (0.104142, 0.014142), (0.09, 0.02), (0.075858, 0.014142), (0.07, 0.0), (0.075858, -0.014142), (0.09, -0.02), (0.104142, -0.014142), (0.11, 0.0)], segs=48) | move(0, 0, 1.65) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.35)
+socket = cyl(0.14, 0.05, segs=48) | move(0, 0, 3.0) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+lamp = cyl(0.14, 0.35, segs=48) | move(0, 0, 3.2) | mat("glass_amber", color=(0.95, 0.62, 0.15), metallic=0.0, roughness=0.2)
+_rib = box(0.02, 0.02, 0.4)
+ribs = _rib | move(0.145, 0, 3.2) | add(_rib, at=[(0, 0.145, 3.2), (-0.145, 0, 3.2), (0, -0.145, 3.2)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+lamp_top_ring = revolve([(0.155, 0.0), (0.150607, 0.010607), (0.14, 0.015), (0.129393, 0.010607), (0.125, 0.0), (0.129393, -0.010607), (0.14, -0.015), (0.150607, -0.010607), (0.155, 0.0)], segs=48) | move(0, 0, 3.375) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+glow = sphere(0.06, segs=48) | move(0, 0, 3.2) | mat("glow_warm", color=(1.0, 0.85, 0.45), metallic=0.0, roughness=0.15)
+cap = cone(0.22, 0.05, 0.15, segs=48) | move(0, 0, 3.45) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+finial = sphere(0.04, segs=48) | move(0, 0, 3.55) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)

@@ -1,0 +1,22 @@
+# Garden fountain v2 — ported from forma fountain.forma (v2).
+# Wide stone basin, water, central column, upper tier, finial.
+# ~1.97 m tall, 15 parts. Forma pipe() -> atello revolve U-profile;
+# forma torus() -> atello revolve closed-circle profile (8 pts + repeat first).
+# The separate forma floor disc is omitted: the basin revolve floor serves
+# (and the water hides it).
+
+basin = revolve([(0, 0), (1.2, 0), (1.2, 0.5), (1.05, 0.5), (1.05, 0.05), (0, 0.05)], segs=64) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+rim = revolve([(1.05, 0.45), (1.28, 0.45), (1.28, 0.55), (1.05, 0.55), (1.05, 0.45)], segs=64) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+rim_trim = revolve([(1.31, 0.55), (1.301213, 0.571213), (1.28, 0.58), (1.258787, 0.571213), (1.25, 0.55), (1.258787, 0.528787), (1.28, 0.52), (1.301213, 0.528787), (1.31, 0.55)], segs=64) | mat("stone_dark", color=(0.55, 0.55, 0.53), metallic=0.0, roughness=0.95)
+water = sphere(1.05, segs=48) | scale(1, 1, 0.06) | move(0, 0, 0.45) | mat("water_blue", color=(0.15, 0.45, 0.75), metallic=0.1, roughness=0.05)
+ripple1 = revolve([(0.61, 0.505), (0.607071, 0.512071), (0.6, 0.515), (0.592929, 0.512071), (0.59, 0.505), (0.592929, 0.497929), (0.6, 0.495), (0.607071, 0.497929), (0.61, 0.505)], segs=48) | mat("water_light", color=(0.35, 0.65, 0.9), metallic=0.1, roughness=0.05)
+ripple2 = revolve([(0.86, 0.49), (0.857071, 0.497071), (0.85, 0.5), (0.842929, 0.497071), (0.84, 0.49), (0.842929, 0.482929), (0.85, 0.48), (0.857071, 0.482929), (0.86, 0.49)], segs=48) | mat("water_light", color=(0.35, 0.65, 0.9), metallic=0.1, roughness=0.05)
+column = cyl(0.25, 1.0, segs=64) | move(0, 0, 1.0) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+collar_base = revolve([(0.33, 0.55), (0.315355, 0.585355), (0.28, 0.6), (0.244645, 0.585355), (0.23, 0.55), (0.244645, 0.514645), (0.28, 0.5), (0.315355, 0.514645), (0.33, 0.55)], segs=48) | mat("stone_dark", color=(0.55, 0.55, 0.53), metallic=0.0, roughness=0.95)
+collar_top = revolve([(0.33, 1.5), (0.315355, 1.535355), (0.28, 1.55), (0.244645, 1.535355), (0.23, 1.5), (0.244645, 1.464645), (0.28, 1.45), (0.315355, 1.464645), (0.33, 1.5)], segs=48) | mat("stone_dark", color=(0.55, 0.55, 0.53), metallic=0.0, roughness=0.95)
+tier = revolve([(0, 1.475), (0.6, 1.475), (0.6, 1.725), (0.5, 1.725), (0.5, 1.525), (0, 1.525)], segs=64) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+tier_trim = revolve([(0.63, 1.72), (0.621213, 1.741213), (0.6, 1.75), (0.578787, 1.741213), (0.57, 1.72), (0.578787, 1.698787), (0.6, 1.69), (0.621213, 1.698787), (0.63, 1.72)], segs=48) | mat("stone_dark", color=(0.55, 0.55, 0.53), metallic=0.0, roughness=0.95)
+tier_water = sphere(0.5, segs=48) | scale(1, 1, 0.08) | move(0, 0, 1.68) | mat("water_blue", color=(0.15, 0.45, 0.75), metallic=0.1, roughness=0.05)
+tier_ripple = revolve([(0.308, 1.71), (0.305657, 1.715657), (0.3, 1.718), (0.294343, 1.715657), (0.292, 1.71), (0.294343, 1.704343), (0.3, 1.702), (0.305657, 1.704343), (0.308, 1.71)], segs=48) | mat("water_light", color=(0.35, 0.65, 0.9), metallic=0.1, roughness=0.05)
+stem = cyl(0.05, 0.2, segs=32) | move(0, 0, 1.8) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)
+finial = sphere(0.12, segs=48) | move(0, 0, 1.85) | mat("stone_grey", color=(0.62, 0.62, 0.60), metallic=0.0, roughness=0.95)

@@ -1,0 +1,20 @@
+# Wooden signpost — ported from forma v4 (signpost.forma).
+# Tall post, 3 grooved arrow boards at different heights and yaw angles,
+# post wrap bands, nails, base collar, finial. ~2.31 m tall, 11 parts.
+# The forma torus bands are rebuilt as revolve() closed-circle profiles
+# (atello v1 has no torus primitive).
+
+post = cyl(0.07, 2.2, segs=48) | move(0, 0, 1.1) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+collar = cyl(0.1, 0.1, segs=48) | move(0, 0, 0.05) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+# post wrap band: torus R=0.075, tube r=0.012 as a closed 8-point circle
+# profile (+ repeat of first point), revolved with 24 segments, centred at z=0
+_band = revolve([(0.087, 0), (0.083485, 0.008485), (0.075, 0.012), (0.066515, 0.008485), (0.063, 0), (0.066515, -0.008485), (0.075, -0.012), (0.083485, -0.008485), (0.087, 0)], segs=24)
+post_band = _band | move(0, 0, 0.7) | add(_band, at=[(0, 0, 1.1)]) | mat("wood_light", color=(0.65, 0.50, 0.32), metallic=0.0, roughness=0.8)
+sign1 = extrude2d([(-0.45, -0.11), (0.25, -0.11), (0.45, 0), (0.25, 0.11), (-0.45, 0.11)], 0, 0.04) | rot(90, 0, 0) | move(0.25, 0, 1.9) | mat("plaster_cream", color=(0.93, 0.88, 0.78), metallic=0.0, roughness=0.9)
+sign2 = extrude2d([(-0.45, -0.11), (0.25, -0.11), (0.45, 0), (0.25, 0.11), (-0.45, 0.11)], 0, 0.04) | rot(90, 0, 0) | rot(0, 0, 35) | move(-0.15, 0.12, 1.6) | mat("plaster_cream", color=(0.93, 0.88, 0.78), metallic=0.0, roughness=0.9)
+sign3 = extrude2d([(-0.45, -0.11), (0.25, -0.11), (0.45, 0), (0.25, 0.11), (-0.45, 0.11)], 0, 0.04) | rot(90, 0, 0) | rot(0, 0, -30) | move(0.12, -0.1, 1.3) | mat("plaster_cream", color=(0.93, 0.88, 0.78), metallic=0.0, roughness=0.9)
+groove1 = box(0.7, 0.045, 0.02) | rot(90, 0, 0) | move(0.25, -0.045, 1.9) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+groove2 = box(0.7, 0.045, 0.02) | rot(90, 0, 0) | rot(0, 0, 35) | move(-0.124, 0.083, 1.6) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+groove3 = box(0.7, 0.045, 0.02) | rot(90, 0, 0) | rot(0, 0, -30) | move(0.098, -0.139, 1.3) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)
+nails = cyl(0.015, 0.08, segs=16, axis="y") | move(0, 0, 1.9) | add(cyl(0.015, 0.08, segs=16, axis="y"), at=[(0, 0, 1.6), (0, 0, 1.3)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.35)
+finial = sphere(0.06, segs=48) | move(0, 0, 2.25) | mat("dark_wood", color=(0.32, 0.22, 0.14), metallic=0.0, roughness=0.8)

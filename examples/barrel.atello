@@ -1,0 +1,13 @@
+# Wooden barrel — ported from forma barrel v2 (forma-european-settlement/barrel.forma).
+# ~0.83 m tall, 3 exported parts (body, bands, lid).
+# OMITTED: the 12 stave grooves. Forma uses tube() + radial(12) to sweep a
+# 0.006-radius tube along the bulge curve; atello v1 has no tube sweep and no
+# radial, and a straight vertical strip cannot follow the bulge — that is a
+# v2 limitation (tube/arc sweep). Not faked with straight strips.
+# Bands are torus-equivalents: revolve of a closed circle profile (radius
+# 0.02, centred at r=0.35), 8 points + first point repeated, segs=48.
+
+body = revolve([(0, 0), (0.32, 0), (0.35, 0.2), (0.36, 0.4), (0.35, 0.6), (0.32, 0.8), (0, 0.8)], segs=64) | mat("wood", color=(0.5, 0.33, 0.18), metallic=0.0, roughness=0.8)
+_band = revolve([(0.37, 0), (0.36414, 0.01414), (0.35, 0.02), (0.33586, 0.01414), (0.33, 0), (0.33586, -0.01414), (0.35, -0.02), (0.36414, -0.01414), (0.37, 0)], segs=48)
+bands = _band | move(0, 0, 0.15) | add(_band, at=[(0, 0, 0.4), (0, 0, 0.65)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+lid = cyl(0.32, 0.03, segs=48) | move(0, 0, 0.815) | mat("wood_light", color=(0.65, 0.48, 0.28), metallic=0.0, roughness=0.75)

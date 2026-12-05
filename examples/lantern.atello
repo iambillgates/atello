@@ -1,0 +1,11 @@
+# Atello garden lantern — adapted from the forma lantern (v4 reference).
+# ~0.83 m tall, 7 parts. The arc handle needs a tube sweep (v2), so it is
+# omitted here; everything else is a 1:1 port of the forma script.
+
+base = cyl(0.28, 0.06) | move(0, 0, 0.03) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+glass = cone(0.24, 0.18, 0.45) | move(0, 0, 0.285) | mat("glass_amber", color=(0.95, 0.62, 0.15), metallic=0.0, roughness=0.3)
+glow = sphere(0.10) | move(0, 0, 0.28) | mat("glow", color=(1.0, 0.8, 0.35), metallic=0.0, roughness=0.2)
+posts = box(0.03, 0.03, 0.45) | move(0.24, 0, 0.285) | add(box(0.03, 0.03, 0.45), at=[(-0.24, 0, 0.285), (0, 0.24, 0.285), (0, -0.24, 0.285)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+ring = cyl(0.20, 0.04) | move(0, 0, 0.53) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+roof = cone(0.30, 0.06, 0.18) | move(0, 0, 0.64) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+finial = sphere(0.04) | move(0, 0, 0.75) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)

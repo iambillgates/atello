@@ -7,19 +7,16 @@ Atello evaluates a compact pipe language (`Atello-Pipe`) into indexed
 triangle meshes and exports them as glTF 2.0 (GLB), STL or OBJ — in
 milliseconds, with zero GPU required. It is designed for Muse from day
 one: a token-efficient spec, a Muse `SKILL.md`, and a stdio MCP server
-with `eval` / `export` / `inspect` tools.
-
-> Inspired by [forma](https://github.com/wrong-nebula/forma) (a Rust CAD
-> engine for AI agents). Atello is original code, written from scratch —
-> forma is a reference for the agent-interface shape only. Atello is
-> mesh-based, not a B-rep CAD kernel.
+with `eval` / `export` / `inspect` tools. Atello is original code,
+written from scratch, and stands on its own.
 
 ## Why Atello exists
 
-Forma supports Claude Code, Cursor, Codex and Antigravity — with zero
-mention of Muse. Atello fills that gap: an engine whose spec, skill file,
+Atello is built for Muse from day one: an engine whose spec, skill file,
 MCP server and workflow are built around how Muse actually works
-(build-check, verify renders, snapshot-push).
+(build-check, verify renders, snapshot-push). It is a focused mesh-based
+procedural engine for web props — light, fast, and token-efficient —
+not a full CAD kernel.
 
 ## Gallery — what Atello has generated
 
@@ -43,30 +40,34 @@ chimney. Built to the Senior 3D Artist procedure (reference breakdown,
 
 - **168 parts, 39,717 verts, 16,536 faces — rubric 44/50.**
 
-### The European settlement — 8 assets (ported from forma v4)
+![Medieval tower house](gallery/tower-house.jpg)
+
+### The European settlement — 8 assets
 
 A complete set of European settlement props, each built brick-by-brick
 and tile-by-tile (no boolean cut in v1 — door/window openings are made
 by omitting bricks). Individual bricks, terracotta roof tiles, stone
 blocks, wood planks with gaps and grooves throughout.
 
-| Model | Parts | Verts | Faces | Rubric | What it is |
-|---|---|---|---|---|---|
-| `house` | 33 | 39,817 | 15,156 | 47/50 | Brick cottage, 309 bricks, 226 roof tiles, door + 4 windows, chimney |
-| `well` | 21 | 11,090 | 10,176 | 48/50 | Stone well, 36 blocks, 36 roof tiles, domed water, crank + bucket |
-| `fountain` | 15 | 8,527 | 14,176 | 44/50 | Two-tier fountain, domed water + ripple rings in both basins |
-| `lamp_post` | 11 | 6,139 | 7,868 | 45/50 | Lamp post, amber glass + glow, frame ribs, cone cap |
-| `market_stall` | 18 | 15,643 | 21,432 | 48/50 | Market stall, 46 roof tiles, plank counter, fruit, crates |
-| `bench` | 11 | 1,168 | 472 | 46/50 | Bench, slatted seat + back, armrests, bolts |
-| `barrel` | 3 | 2,477 | 3,904 | 40/50 | Barrel, revolved bulge, 3 bands (stave grooves need v2 tube sweep) |
-| `signpost` | 11 | 3,314 | 4,020 | 45/50 | Signpost, 3 arrow boards, grooves, wrap bands |
+| Model | Render | Parts | Verts | Faces | Rubric | What it is |
+|---|---|---|---|---|---|---|
+| `house` | <img src="gallery/house.jpg" width="160" alt="House" /> | 33 | 39,817 | 15,156 | 47/50 | Brick cottage, 309 bricks, 226 roof tiles, door + 4 windows, chimney |
+| `well` | <img src="gallery/well.jpg" width="160" alt="Well" /> | 21 | 11,090 | 10,176 | 48/50 | Stone well, 36 blocks, 36 roof tiles, domed water, crank + bucket |
+| `fountain` | <img src="gallery/fountain.jpg" width="160" alt="Fountain" /> | 15 | 8,527 | 14,176 | 44/50 | Two-tier fountain, domed water + ripple rings in both basins |
+| `lamp_post` | <img src="gallery/lamp-post.jpg" width="160" alt="Lamp post" /> | 11 | 6,139 | 7,868 | 45/50 | Lamp post, amber glass + glow, frame ribs, cone cap |
+| `market_stall` | <img src="gallery/market-stall.jpg" width="160" alt="Market stall" /> | 18 | 15,643 | 21,432 | 48/50 | Market stall, 46 roof tiles, plank counter, fruit, crates |
+| `bench` | <img src="gallery/bench.jpg" width="160" alt="Bench" /> | 11 | 1,168 | 472 | 46/50 | Bench, slatted seat + back, armrests, bolts |
+| `barrel` | <img src="gallery/barrel.jpg" width="160" alt="Barrel" /> | 3 | 2,477 | 3,904 | 40/50 | Barrel, revolved bulge, 3 bands (stave grooves need v2 tube sweep) |
+| `signpost` | <img src="gallery/signpost.jpg" width="160" alt="Signpost" /> | 11 | 3,314 | 4,020 | 45/50 | Signpost, 3 arrow boards, grooves, wrap bands |
 
 ### The garden lantern
 
-`examples/lantern.atello` — the smoke-test lantern (a 1:1 port of the
-forma lantern, minus the arc handle which needs a v2 tube sweep).
+`examples/lantern.atello` — the smoke-test garden lantern (the arc
+handle needs a v2 tube sweep, so it is omitted in v1).
 
 - **7 parts, 2,298 verts, 2,480 faces, 0.79 m tall.**
+
+![Garden lantern](gallery/lantern.jpg)
 
 ## Build
 

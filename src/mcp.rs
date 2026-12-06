@@ -231,7 +231,7 @@ pub fn run_stdio() -> Result<(), String> {
             "initialize" => Some(json!({
                 "protocolVersion": PROTOCOL_VERSION,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": "atello", "version": "0.1.0" }
+                "serverInfo": { "name": "atello", "version": "0.3.0" }
             })),
             "tools/list" => Some(tools_list()),
             "tools/call" => {

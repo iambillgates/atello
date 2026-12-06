@@ -1,0 +1,14 @@
+# Per-instance colour variation demo (v2).
+#
+# `array(n, step=..., colors=[c1, c2, ...])` cycles the palette over the
+# copies (copy i gets palette[i % len]), stored as per-vertex colours
+# (glTF COLOR_0, which multiplies the material colour). Deterministic —
+# the same script always produces the same colours.
+#
+# A row of 6 bricks in 3 shades (the settlement house's "third shade").
+
+# --- 6 bricks, 3 shades cycling ---
+bricks = box(0.48, 0.24, 0.26) | move(0, 0, 0.13) | array(6, step=(0.5, 0, 0), colors=[(0.60, 0.36, 0.25), (0.47, 0.28, 0.19), (0.55, 0.32, 0.22)]) | mat("brick", color=(1.0, 1.0, 1.0), metallic=0.0, roughness=0.95)
+
+# --- 9 roof tiles, 2 shades cycling ---
+tiles = box(0.5, 0.32, 0.04) | move(0, 0, 0.02) | array(9, step=(0, 0.5, 0), colors=[(0.75, 0.35, 0.2), (0.65, 0.28, 0.16)]) | mat("tile", color=(1.0, 1.0, 1.0), metallic=0.0, roughness=0.9)

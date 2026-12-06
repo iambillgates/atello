@@ -1,0 +1,37 @@
+# Tube / arc sweep demo (v2).
+#
+# `tube` and `arc` are wired into the language in v2:
+#   tube(points=[(x, y, z), ...], r=..., segs=...)   # sweep along a polyline
+#   arc(center=(x, y, z), radius=..., tube_r=..., a0=..., a1=..., segs=...)
+#       # sweep along a circular arc in the XY plane, angles in degrees
+#
+# Two uses: a lantern with its arc handle, and a barrel whose stave
+# grooves are thin tubes following the bulge.
+
+# --- Lantern (from examples/lantern.atello) + arc handle ---
+base = cyl(0.28, 0.06) | move(0, 0, 0.03) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+glass = cone(0.24, 0.18, 0.45) | move(0, 0, 0.285) | mat("glass_amber", color=(0.95, 0.62, 0.15), metallic=0.0, roughness=0.3)
+glow = sphere(0.10) | move(0, 0, 0.28) | mat("glow", color=(1.0, 0.8, 0.35), metallic=0.0, roughness=0.2)
+posts = box(0.03, 0.03, 0.45) | move(0.24, 0, 0.285) | add(box(0.03, 0.03, 0.45), at=[(-0.24, 0, 0.285), (0, 0.24, 0.285), (0, -0.24, 0.285)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+ring = cyl(0.20, 0.04) | move(0, 0, 0.53) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+roof = cone(0.30, 0.06, 0.18) | move(0, 0, 0.64) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+finial = sphere(0.04) | move(0, 0, 0.75) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+# The handle: a 180-degree arc of radius 0.24 in the XY plane, rotated
+# into the vertical XZ plane and lifted to the ring (z=0.53). Its ends
+# meet the posts at (+/-0.24, 0, 0.53); the apex passes through the
+# finial, as if the handle is pinned there.
+handle = arc(center=(0, 0, 0), radius=0.24, tube_r=0.015, a0=0, a1=180, segs=24) | rot(90, 0, 0) | move(0, 0, 0.53) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+
+# --- Barrel (from examples/barrel.atello) + stave grooves ---
+# Body profile bulges to r=0.36 at mid-height; each groove is a thin
+# tube hugging the bulge 5 mm proud of the surface, from near the base
+# to near the lid.
+body = revolve([(0, 0), (0.32, 0), (0.35, 0.2), (0.36, 0.4), (0.35, 0.6), (0.32, 0.8), (0, 0.8)], segs=64) | move(0, 0, 1.2) | mat("wood", color=(0.5, 0.33, 0.18), metallic=0.0, roughness=0.8)
+_band = revolve([(0.37, 0), (0.36414, 0.01414), (0.35, 0.02), (0.33586, 0.01414), (0.33, 0), (0.33586, -0.01414), (0.35, -0.02), (0.36414, -0.01414), (0.37, 0)], segs=48)
+bands = _band | move(0, 0, 1.35) | add(_band, at=[(0, 0, 1.6), (0, 0, 1.85)]) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
+lid = cyl(0.32, 0.03, segs=48) | move(0, 0, 2.015) | mat("wood_light", color=(0.65, 0.48, 0.28), metallic=0.0, roughness=0.75)
+# One stave groove, at angle 0 (along +X), following the bulge.
+# 12 grooves around the barrel via `radial` (v0.3.0) — the radius is
+# inferred from the groove's own distance from the barrel axis.
+_groove = tube(points=[(0.325, 0, 1.22), (0.355, 0, 1.4), (0.365, 0, 1.6), (0.355, 0, 1.8), (0.325, 0, 1.98)], r=0.006, segs=8) | mat("wood_dark", color=(0.32, 0.2, 0.1), metallic=0.0, roughness=0.85)
+grooves = _groove | radial(12)

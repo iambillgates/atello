@@ -10,6 +10,22 @@
 //! Names starting with `_` are locals: kept in the scene but excluded
 //! from exports. Primitives are Z-up, metres, centred at the origin
 //! unless placed with `at=(x,y,z)` or `z0=Z`.
+//!
+//! `mat` also takes `texture="plaster" | "concrete" | "wood"` (a
+//! built-in procedural texture, exported as glTF `baseColorTexture` +
+//! `normalTexture`) and `emissive=(r, g, b)` (sRGB light the material
+//! emits, exported as glTF `emissiveFactor`).
+//!
+//! `radial(n, radius=, axis="z", start=0, face_out=true,
+//! center=(x,y,z), colors=[...])` arranges `n` copies around the axis
+//! line through `center` (default the origin): copy `i` sits at angle
+//! `start + i*(360/n)` degrees, at distance `radius` from the axis
+//! (default: the input mesh's current radial distance, so a mesh
+//! already placed at its ring needs only `radial(n)`). `face_out=true`
+//! (default) rotates each copy about the axis so it keeps its
+//! orientation relative to the radial direction; `face_out=false`
+//! translates copies with the input orientation unchanged. `colors=`
+//! cycles a palette per copy, like `array colors=`.
 
 use crate::geom;
 use crate::mesh::{Material, Mesh, Part, Scene};
@@ -215,6 +231,9 @@ enum Value {
         args: Vec<Value>,
         kwargs: Vec<(String, Value)>,
     },
+    /// A pipeline used as a value (e.g. the cutter argument of `cut`):
+    /// `cut(box(1, 0.4, 2.2) | move(0, 0, 1.1))`.
+    Pipeline(Vec<Value>),
     BinOp(char, Box<Value>, Box<Value>),
     Neg(Box<Value>),
 }
@@ -238,8 +257,8 @@ struct Stmt {
 // ---------------------------------------------------------------------------
 
 const MESH_CALLS: &[&str] = &[
-    "box", "cyl", "cone", "sphere", "extrude2d", "revolve", "move", "rot", "scale",
-    "add", "array", "mirror", "mat",
+    "box", "cyl", "cone", "sphere", "extrude2d", "revolve", "tube", "arc", "text", "move",
+    "rot", "scale", "add", "array", "radial", "mirror", "mat", "cut", "intersect", "union",
 ];
 const MATH_CALLS: &[&str] = &["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "abs"];
 
@@ -371,6 +390,43 @@ impl Parser {
     /// Parse a full value expression (arithmetic + - * / with precedence).
     fn parse_value(&mut self) -> Result<Value, String> {
         self.parse_expr()
+    }
+
+    /// Parse a value that may be a pipeline (`mesh | op | op`), for use as
+    /// a call argument (e.g. the cutter of `cut(box(...) | move(...))`).
+    /// A single stage returns the value itself (no wrapper); multiple
+    /// stages return `Value::Pipeline(stages)`.
+    fn parse_pipeline_value(&mut self) -> Result<Value, String> {
+        let first = self.parse_value()?;
+        if self.peek() != &Tok::Pipe {
+            return Ok(first);
+        }
+        match &first {
+            Value::Call { .. } | Value::Ident(_) => {}
+            _ => {
+                return Err(format!(
+                    "line {}: a pipeline must start with a mesh, not a number",
+                    self.peek_line()
+                ))
+            }
+        }
+        let mut stages = vec![first];
+        while self.peek() == &Tok::Pipe {
+            self.next(); // consume '|'
+            self.skip_newlines();
+            let stage = self.parse_value()?;
+            match &stage {
+                Value::Call { .. } | Value::Ident(_) => {}
+                _ => {
+                    return Err(format!(
+                        "line {}: a pipeline stage must be a call or a part name",
+                        self.peek_line()
+                    ))
+                }
+            }
+            stages.push(stage);
+        }
+        Ok(Value::Pipeline(stages))
     }
 
     fn parse_expr(&mut self) -> Result<Value, String> {
@@ -524,10 +580,10 @@ impl Parser {
                     kwargs.push((k, v));
                 } else {
                     self.pos = save;
-                    args.push(self.parse_value()?);
+                    args.push(self.parse_pipeline_value()?);
                 }
             } else {
-                args.push(self.parse_value()?);
+                args.push(self.parse_pipeline_value()?);
             }
             self.skip_newlines();
             match self.peek() {
@@ -704,6 +760,17 @@ impl Evaluator {
         kwargs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
+    /// A boolean kwarg: the language has no boolean literals, so accept
+    /// the idents `true` / `false` or a number (non-zero = true).
+    fn eval_bool(&self, v: &Value) -> Result<bool, String> {
+        match v {
+            Value::Num(n) => Ok(*n != 0.0),
+            Value::Ident(s) if s == "true" => Ok(true),
+            Value::Ident(s) if s == "false" => Ok(false),
+            _ => Err("expected true/false or 1/0".to_string()),
+        }
+    }
+
     fn num_arg(&self, args: &[Value], i: usize, what: &str) -> Result<f64, String> {
         args.get(i)
             .ok_or_else(|| format!("missing argument {i} for {what}"))
@@ -714,7 +781,8 @@ impl Evaluator {
         Ok(self.num_arg(args, i, what)? as f32)
     }
 
-    /// Evaluate a value that must produce a mesh (primitive call or part ref).
+    /// Evaluate a value that must produce a mesh (primitive call, part ref,
+    /// or a pipeline such as `box(1, 0.4, 2.2) | move(0, 0, 1.1)`).
     fn eval_mesh_value(&self, v: &Value) -> Result<Mesh, String> {
         match v {
             Value::Ident(name) => self
@@ -723,6 +791,10 @@ impl Evaluator {
                 .map(|p| p.mesh.clone())
                 .ok_or_else(|| format!("unknown part '{name}'")),
             Value::Call { name, args, kwargs } => self.eval_primitive(name, args, kwargs),
+            Value::Pipeline(stages) => {
+                let (mesh, _material) = self.eval_pipeline_mesh(stages)?;
+                Ok(mesh)
+            }
             _ => Err("expected a mesh (primitive call or part name)".to_string()),
         }
     }
@@ -771,7 +843,13 @@ impl Evaluator {
                 let profile = self.eval_profile(profile_v)?;
                 let z0 = self.f32_arg(args, 1, "extrude2d")?;
                 let z1 = self.f32_arg(args, 2, "extrude2d")?;
-                geom::extrude_mesh(&profile, z0, z1)
+                match Self::kwarg(kwargs, "holes") {
+                    None => geom::extrude_mesh(&profile, z0, z1),
+                    Some(holes_v) => {
+                        let holes = self.eval_profile_list(holes_v)?;
+                        crate::holes::extrude_mesh_holes(&profile, &holes, z0, z1)
+                    }
+                }
             }
             "revolve" => {
                 let profile_v = args
@@ -779,6 +857,66 @@ impl Evaluator {
                     .ok_or_else(|| "revolve needs a profile list".to_string())?;
                 let profile = self.eval_profile(profile_v)?;
                 geom::revolve_mesh(&profile, segs)
+            }
+            "tube" => {
+                // tube(points=[(x,y,z), ...], r=..., segs=...)
+                let points_v = args
+                    .first()
+                    .or_else(|| Self::kwarg(kwargs, "points"))
+                    .ok_or_else(|| "tube needs points=[(x,y,z), ...]".to_string())?;
+                let points = self.eval_vec3_list(points_v)?;
+                let r = match Self::kwarg(kwargs, "r") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => self.f32_arg(args, 1, "tube")?,
+                };
+                crate::tube::tube_mesh(&points, r, segs)
+            }
+            "text" => {
+                // text("SAYUR", size=0.2, depth=0.02): built-in 5x7
+                // bitmap font (see text.rs) as extruded geometry.
+                // Origin at the baseline, left edge of the first glyph.
+                let s = match args.first() {
+                    Some(Value::Str(s)) => s.clone(),
+                    _ => {
+                        return Err(
+                            "text needs a string, e.g. text(\"SAYUR\", size=0.2)".to_string()
+                        )
+                    }
+                };
+                let size = match Self::kwarg(kwargs, "size") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => 0.2,
+                };
+                let depth = match Self::kwarg(kwargs, "depth") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => 0.02,
+                };
+                crate::text::text_mesh(&s, size, depth)?
+            }
+            "arc" => {
+                // arc(center=(x,y,z), radius=..., tube_r=..., a0=..., a1=..., segs=...)
+                let center = match Self::kwarg(kwargs, "center") {
+                    Some(v) => self.eval_vec3(v)?,
+                    None => [0.0, 0.0, 0.0],
+                };
+                let radius = self.f32_arg(args, 0, "arc").or_else(|_| {
+                    Self::kwarg(kwargs, "radius")
+                        .ok_or_else(|| "arc needs radius".to_string())
+                        .and_then(|v| self.eval_num(v).map(|n| n as f32))
+                })?;
+                let tube_r = match Self::kwarg(kwargs, "tube_r") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => self.f32_arg(args, 1, "arc")?,
+                };
+                let a0 = match Self::kwarg(kwargs, "a0") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => 0.0,
+                };
+                let a1 = match Self::kwarg(kwargs, "a1") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => 360.0,
+                };
+                crate::tube::arc_mesh(center, radius, tube_r, a0, a1, segs)
             }
             _ => return Err(format!("'{name}' is not a primitive")),
         };
@@ -820,8 +958,66 @@ impl Evaluator {
         }
     }
 
+    /// A list of (x, y) profiles (for `extrude2d(..., holes=[...])`).
+    fn eval_profile_list(&self, v: &Value) -> Result<Vec<Vec<(f32, f32)>>, String> {
+        match v {
+            Value::List(items) => items.iter().map(|x| self.eval_profile(x)).collect(),
+            _ => Err("holes must be a list of profiles".to_string()),
+        }
+    }
+
+    /// A list of (x, y, z) points (for `tube(points=[...])`).
+    fn eval_vec3_list(&self, v: &Value) -> Result<Vec<[f32; 3]>, String> {
+        match v {
+            Value::List(items) => items.iter().map(|x| self.eval_vec3(x)).collect(),
+            _ => Err("expected a list of (x, y, z) points".to_string()),
+        }
+    }
+
     /// Evaluate a pipeline into a finished part.
     fn eval_pipeline(&mut self, stages: &[Value], name: &str) -> Result<Part, String> {
+        let (mesh, material) = self.eval_pipeline_mesh(stages)?;
+        Ok(Part {
+            name: name.to_string(),
+            mesh,
+            material,
+        })
+    }
+
+    /// Evaluate a CSG operand: a mesh value (primitive, part, or pipeline
+    /// such as `box(1, 0.4, 2.2) | move(0, 0, 1.1)`), optionally translated
+    /// by an `at=(x,y,z)` or `at=[...]` kwarg (one operand per position,
+    /// like `add`).
+    fn eval_csg_operand(
+        &self,
+        args: &[Value],
+        kwargs: &[(String, Value)],
+    ) -> Result<Vec<Mesh>, String> {
+        let other_v = args
+            .first()
+            .ok_or_else(|| "boolean op needs a mesh".to_string())?;
+        let other = self.eval_mesh_value(other_v)?;
+        match Self::kwarg(kwargs, "at") {
+            None => Ok(vec![other]),
+            Some(at_v) => {
+                let spots: Vec<[f32; 3]> = match at_v {
+                    Value::List(items) => items
+                        .iter()
+                        .map(|x| self.eval_vec3(x))
+                        .collect::<Result<_, _>>()?,
+                    single => vec![self.eval_vec3(single)?],
+                };
+                Ok(spots
+                    .into_iter()
+                    .map(|p| other.translated(p[0], p[1], p[2]))
+                    .collect())
+            }
+        }
+    }
+
+    /// Evaluate a pipeline into (mesh, material). Shared by `eval_pipeline`
+    /// and by `eval_mesh_value` for pipeline arguments (e.g. a cutter).
+    fn eval_pipeline_mesh(&self, stages: &[Value]) -> Result<(Mesh, Material), String> {
         if stages.is_empty() {
             return Err("empty pipeline".to_string());
         }
@@ -898,6 +1094,21 @@ impl Evaluator {
                             }
                         }
                     }
+                    "cut" => {
+                        for cutter in self.eval_csg_operand(args, kwargs)? {
+                            mesh = crate::csg::cut(&mesh, &cutter);
+                        }
+                    }
+                    "intersect" => {
+                        for cutter in self.eval_csg_operand(args, kwargs)? {
+                            mesh = crate::csg::intersect(&mesh, &cutter);
+                        }
+                    }
+                    "union" => {
+                        for cutter in self.eval_csg_operand(args, kwargs)? {
+                            mesh = crate::csg::union(&mesh, &cutter);
+                        }
+                    }
                     "array" => {
                         let n = self.num_arg(args, 0, "array")? as usize;
                         let step = match Self::kwarg(kwargs, "step") {
@@ -907,12 +1118,179 @@ impl Evaluator {
                         if n == 0 {
                             return Err("array needs n >= 1".to_string());
                         }
+                        let copy_verts = mesh.vertex_count();
                         let base = mesh.clone();
                         for i in 1..n {
                             let f = i as f32;
                             mesh.append(
                                 &base.translated(step[0] * f, step[1] * f, step[2] * f),
                             );
+                        }
+                        // Per-instance colour variation (v2): colors=[c1, c2, ...]
+                        // cycles the palette over the copies (copy i gets
+                        // palette[i % len]), stored as per-vertex colours.
+                        if let Some(colors_v) = Self::kwarg(kwargs, "colors") {
+                            let palette = match colors_v {
+                                Value::List(items) => items
+                                    .iter()
+                                    .map(|x| self.eval_vec3(x))
+                                    .collect::<Result<Vec<_>, _>>()?,
+                                single => vec![self.eval_vec3(single)?],
+                            };
+                            mesh.set_copy_colors(copy_verts, n, &palette);
+                        }
+                    }
+                    "radial" => {
+                        // radial(n, radius=, axis="z", start=0, face_out=true,
+                        //        center=(x,y,z), colors=[...]): n copies
+                        // arranged around the axis line through `center`.
+                        // Copy i sits at angle start + i*(360/n) degrees
+                        // in the plane perpendicular to the axis, at
+                        // distance `radius` from the axis, at the input
+                        // mesh's axial height. Angles are right-handed
+                        // per axis (z: from +X toward +Y; x: from +Y
+                        // toward +Z; y: from +Z toward +X), matching rot().
+                        // `radius` defaults to the input mesh's current
+                        // radial distance (its bbox centre), so a mesh
+                        // already placed at its ring — e.g. a barrel
+                        // groove — needs only radial(12).
+                        // face_out=true (default) rotates each copy about
+                        // the axis by its angle offset, so it keeps its
+                        // orientation relative to the radial direction;
+                        // face_out=false translates copies to their circle
+                        // positions with the input orientation unchanged.
+                        let n = self.num_arg(args, 0, "radial")? as usize;
+                        if n == 0 {
+                            return Err("radial needs n >= 1".to_string());
+                        }
+                        let axis = match Self::kwarg(kwargs, "axis") {
+                            None => 'z',
+                            Some(Value::Str(a)) => match a.as_str() {
+                                "x" | "y" | "z" => a.chars().next().unwrap(),
+                                _ => {
+                                    return Err(format!(
+                                        "bad axis '{a}' (want x, y or z)"
+                                    ))
+                                }
+                            },
+                            Some(_) => return Err("axis must be a string".to_string()),
+                        };
+                        let start = match Self::kwarg(kwargs, "start") {
+                            Some(v) => self.eval_num(v)? as f32,
+                            None => 0.0,
+                        };
+                        let face_out = match Self::kwarg(kwargs, "face_out") {
+                            Some(v) => self.eval_bool(v)?,
+                            None => true,
+                        };
+                        let center = match Self::kwarg(kwargs, "center") {
+                            Some(v) => self.eval_vec3(v)?,
+                            None => [0.0, 0.0, 0.0],
+                        };
+                        // (ai, pi, qi): axis index and the two in-plane
+                        // indices; the angle is atan2(q, p).
+                        let (ai, pi, qi) = match axis {
+                            'x' => (0usize, 1usize, 2usize),
+                            'y' => (1usize, 2usize, 0usize),
+                            _ => (2usize, 0usize, 1usize),
+                        };
+                        let mut base = mesh.clone();
+                        let centre_of = |m: &Mesh| -> Result<[f32; 3], String> {
+                            m.bbox()
+                                .map(|(lo, hi)| {
+                                    [
+                                        (lo[0] + hi[0]) / 2.0,
+                                        (lo[1] + hi[1]) / 2.0,
+                                        (lo[2] + hi[2]) / 2.0,
+                                    ]
+                                })
+                                .ok_or_else(|| {
+                                    "radial needs a non-empty mesh".to_string()
+                                })
+                        };
+                        // Optional radius: shift the mesh radially so its
+                        // centre sits exactly that far from the axis. A
+                        // mesh centred on the axis has no radial
+                        // direction, so it is placed at the start angle.
+                        if let Some(v) = Self::kwarg(kwargs, "radius") {
+                            let radius = self.eval_num(v)? as f32;
+                            if radius < 0.0 {
+                                return Err("radial radius must be >= 0".to_string());
+                            }
+                            let c = centre_of(&base)?;
+                            let rel = [
+                                c[0] - center[0],
+                                c[1] - center[1],
+                                c[2] - center[2],
+                            ];
+                            let r0 = (rel[pi] * rel[pi] + rel[qi] * rel[qi]).sqrt();
+                            if r0 > 1e-6 {
+                                let s = (radius - r0) / r0;
+                                let mut shift = [0.0f32; 3];
+                                shift[pi] = rel[pi] * s;
+                                shift[qi] = rel[qi] * s;
+                                base = base.translated(shift[0], shift[1], shift[2]);
+                            } else if radius > 0.0 {
+                                let a = start.to_radians();
+                                let mut shift = [0.0f32; 3];
+                                shift[pi] = radius * a.cos();
+                                shift[qi] = radius * a.sin();
+                                base = base.translated(shift[0], shift[1], shift[2]);
+                            }
+                        }
+                        let c = centre_of(&base)?;
+                        let rel = [
+                            c[0] - center[0],
+                            c[1] - center[1],
+                            c[2] - center[2],
+                        ];
+                        let radius =
+                            (rel[pi] * rel[pi] + rel[qi] * rel[qi]).sqrt();
+                        let phi0 = rel[qi].atan2(rel[pi]).to_degrees();
+                        let copy_verts = base.vertex_count();
+                        let mut out = Mesh::new();
+                        for i in 0..n {
+                            let theta = start + i as f32 * 360.0 / n as f32;
+                            let delta = theta - phi0;
+                            let copy = if face_out {
+                                // Rotate about the axis line through
+                                // `center` (a single-axis rot, matching
+                                // rot()'s right-handed angles).
+                                let spun = base
+                                    .translated(-center[0], -center[1], -center[2]);
+                                let spun = match axis {
+                                    'x' => spun.rotated(delta, 0.0, 0.0),
+                                    'y' => spun.rotated(0.0, delta, 0.0),
+                                    _ => spun.rotated(0.0, 0.0, delta),
+                                };
+                                spun.translated(center[0], center[1], center[2])
+                            } else {
+                                // Keep the input orientation: move the
+                                // copy's centre onto the circle.
+                                let a = theta.to_radians();
+                                let mut target = center;
+                                target[pi] += radius * a.cos();
+                                target[qi] += radius * a.sin();
+                                target[ai] = c[ai];
+                                base.translated(
+                                    target[0] - c[0],
+                                    target[1] - c[1],
+                                    target[2] - c[2],
+                                )
+                            };
+                            out.append(&copy);
+                        }
+                        mesh = out;
+                        // Per-copy colour variation, like array colors=.
+                        if let Some(colors_v) = Self::kwarg(kwargs, "colors") {
+                            let palette = match colors_v {
+                                Value::List(items) => items
+                                    .iter()
+                                    .map(|x| self.eval_vec3(x))
+                                    .collect::<Result<Vec<_>, _>>()?,
+                                single => vec![self.eval_vec3(single)?],
+                            };
+                            mesh.set_copy_colors(copy_verts, n, &palette);
                         }
                     }
                     "mirror" => {
@@ -940,6 +1318,30 @@ impl Evaluator {
                         if let Some(v) = Self::kwarg(kwargs, "roughness") {
                             mat.roughness = self.eval_num(v)? as f32;
                         }
+                        // texture="plaster" | "concrete" | "wood": a
+                        // built-in procedural texture (see texture.rs),
+                        // exported as the material's baseColorTexture
+                        // (+ normalTexture). Unknown names are an error.
+                        if let Some(v) = Self::kwarg(kwargs, "texture") {
+                            match v {
+                                Value::Str(name) => {
+                                    mat.texture = Some(
+                                        crate::texture::TextureKind::from_name(name)
+                                            .ok_or_else(|| {
+                                                format!(
+                                                    "unknown texture '{name}' (want plaster, concrete or wood)"
+                                                )
+                                            })?,
+                                    );
+                                }
+                                _ => return Err("texture must be a string".to_string()),
+                            }
+                        }
+                        // emissive=(r,g,b): sRGB colour of light the
+                        // material emits (glTF emissiveFactor, linear).
+                        if let Some(v) = Self::kwarg(kwargs, "emissive") {
+                            mat.emissive = self.eval_vec3(v)?;
+                        }
                         material = mat;
                     }
                     other => return Err(format!("unknown operation '{other}'")),
@@ -950,11 +1352,7 @@ impl Evaluator {
                 _ => return Err("bad pipeline stage".to_string()),
             }
         }
-        Ok(Part {
-            name: name.to_string(),
-            mesh,
-            material,
-        })
+        Ok((mesh, material))
     }
 }
 

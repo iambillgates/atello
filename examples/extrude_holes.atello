@@ -1,0 +1,18 @@
+# extrude_holes.atello — extrude with holes demo (v2).
+#
+# `holes=` is wired into the language in v2: `extrude2d(profile, z0, z1,
+# holes=[hole1, hole2, ...])` cuts the hole polygons through the extrusion
+# (see src/holes.rs for the method and limits). Holes may be given CW or
+# CCW; a hole sharing a run of edges with the outer boundary (like the
+# door below) is notch-merged so no wall is generated under the door.
+
+# 4 x 3 wall, 0.2 thick, with a door + two windows.
+# Profile is in the XY plane (x = width, y = height), extruded along Z
+# (thickness). The door hole touches the bottom edge (its bottom edge lies
+# on the wall's bottom edge, like a real door); the windows are strictly
+# inside the profile. Holes may be given CW or CCW.
+wall = extrude2d([(0, 0), (4, 0), (4, 3), (0, 3)], 0, 0.2, holes=[
+    [(1.5, 0), (1.5, 2.2), (2.5, 2.2), (2.5, 0)],
+    [(0.6, 1.2), (1.1, 1.2), (1.1, 2.2), (0.6, 2.2)],
+    [(2.9, 1.2), (3.4, 1.2), (3.4, 2.2), (2.9, 2.2)],
+]) | rot(90, 0, 0) | move(0, 0.2, 0) | mat("wall_plaster", color=(0.93, 0.88, 0.78), metallic=0.0, roughness=0.9)

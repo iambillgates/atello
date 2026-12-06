@@ -1,6 +1,6 @@
 [package]
 name = "atello"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
 description = "Atello — a Muse-native procedural 3D engine in Rust (from scratch)"
 license = "MIT"

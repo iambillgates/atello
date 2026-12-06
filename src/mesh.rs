@@ -8,12 +8,18 @@
 use glam::{Mat3, Mat4, Vec3};
 
 /// An indexed triangle mesh (Z-up, metres).
+/// `colors` holds optional per-vertex sRGB colours (v2, set by
+/// `array(..., colors=[...])`). Invariant: either empty (no per-vertex
+/// colour — the material colour is used) or exactly one entry per vertex.
+/// A colour of white [1,1,1] means "no change" (it multiplies the
+/// material colour in glTF).
 #[derive(Clone, Debug, Default)]
 pub struct Mesh {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
+    pub colors: Vec<[f32; 3]>,
 }
 
 impl Mesh {
@@ -58,6 +64,12 @@ impl Mesh {
         self.normals.push(n);
         self.normals.push(n);
         self.normals.push(n);
+        if !self.colors.is_empty() {
+            // Keep the colours/positions invariant: new verts are white.
+            self.colors.push([1.0, 1.0, 1.0]);
+            self.colors.push([1.0, 1.0, 1.0]);
+            self.colors.push([1.0, 1.0, 1.0]);
+        }
         // Simple planar UVs from the two dominant axes of the normal.
         let uv = |p: [f32; 3]| -> [f32; 2] {
             let ax = n[0].abs();
@@ -90,6 +102,26 @@ impl Mesh {
         self.positions.push(p);
         self.normals.push(n);
         self.uvs.push(uv);
+        if !self.colors.is_empty() {
+            self.colors.push([1.0, 1.0, 1.0]);
+        }
+        idx
+    }
+
+    /// Push one vertex with an explicit normal + uv + colour (for CSG
+    /// output, which preserves per-vertex colours). Maintains the
+    /// colours invariant: if this is the first coloured vertex, all
+    /// earlier vertices get white.
+    pub fn push_vert_c(&mut self, p: [f32; 3], n: [f32; 3], uv: [f32; 2], c: [f32; 3]) -> u32 {
+        let idx = self.positions.len() as u32;
+        self.positions.push(p);
+        self.normals.push(n);
+        self.uvs.push(uv);
+        if self.colors.is_empty() {
+            self.colors = vec![[1.0, 1.0, 1.0]; idx as usize];
+        }
+        debug_assert_eq!(self.colors.len(), idx as usize);
+        self.colors.push(c);
         idx
     }
 
@@ -101,13 +133,46 @@ impl Mesh {
     }
 
     /// Append another mesh (indices re-based). Used by `add` / `array`.
+    /// Maintains the colours invariant: a side without colours gets white.
     pub fn append(&mut self, other: &Mesh) {
         let base = self.positions.len() as u32;
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
         self.uvs.extend_from_slice(&other.uvs);
+        if !self.colors.is_empty() || !other.colors.is_empty() {
+            if self.colors.is_empty() {
+                self.colors = vec![[1.0, 1.0, 1.0]; base as usize];
+            }
+            if other.colors.is_empty() {
+                self.colors
+                    .extend(std::iter::repeat([1.0, 1.0, 1.0]).take(other.positions.len()));
+            } else {
+                self.colors.extend_from_slice(&other.colors);
+            }
+        }
         self.indices
             .extend(other.indices.iter().map(|i| i + base));
+    }
+
+    /// Set per-vertex colours by array copy (v2 `array(..., colors=...)`):
+    /// copy `i` (of `n`, each with `copy_verts` vertices) gets
+    /// `palette[i % palette.len()]`. Deterministic — the palette cycles.
+    /// Initialises `colors` (white) if it was empty.
+    pub fn set_copy_colors(&mut self, copy_verts: usize, n: usize, palette: &[[f32; 3]]) {
+        if palette.is_empty() || n == 0 || copy_verts == 0 {
+            return;
+        }
+        if self.colors.len() != self.positions.len() {
+            self.colors = vec![[1.0, 1.0, 1.0]; self.positions.len()];
+        }
+        for i in 0..n {
+            let c = palette[i % palette.len()];
+            let start = i * copy_verts;
+            let end = ((i + 1) * copy_verts).min(self.colors.len());
+            for v in &mut self.colors[start..end] {
+                *v = c;
+            }
+        }
     }
 
     /// Return a copy transformed by a 4x4 matrix.
@@ -139,6 +204,7 @@ impl Mesh {
             })
             .collect();
         out.uvs = self.uvs.clone();
+        out.colors = self.colors.clone();
         out.indices = self.indices.clone();
         out
     }
@@ -188,13 +254,20 @@ pub struct Part {
     pub material: Material,
 }
 
-/// A simple PBR material (colour + metalness + roughness).
+/// A simple PBR material (colour + metalness + roughness, plus an
+/// optional procedural texture and an optional emissive colour).
+/// `texture` names a built-in procedural texture (`crate::texture`)
+/// exported as the material's glTF `baseColorTexture` (+ `normalTexture`);
+/// `emissive` is an sRGB colour exported as glTF `emissiveFactor`
+/// (linear), `[0, 0, 0]` = no emission.
 #[derive(Clone, Debug)]
 pub struct Material {
     pub name: String,
     pub color: [f32; 3],
     pub metallic: f32,
     pub roughness: f32,
+    pub texture: Option<crate::texture::TextureKind>,
+    pub emissive: [f32; 3],
 }
 
 impl Default for Material {
@@ -204,6 +277,8 @@ impl Default for Material {
             color: [0.8, 0.8, 0.8],
             metallic: 0.0,
             roughness: 0.8,
+            texture: None,
+            emissive: [0.0, 0.0, 0.0],
         }
     }
 }

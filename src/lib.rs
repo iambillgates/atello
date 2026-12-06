@@ -13,6 +13,8 @@ pub mod mesh;
 pub mod render;
 pub mod script;
 pub mod spec;
+pub mod text;
+pub mod texture;
 pub mod tube;
 
 pub use mesh::{Material, Mesh, Part, Scene};

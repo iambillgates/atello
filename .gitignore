@@ -1,1 +1,3 @@
 /target
+tests/pipe/*.atello
+examples/patterns/

@@ -64,6 +64,20 @@ pub fn box_mesh(sx: f32, sy: f32, sz: f32) -> Mesh {
     m
 }
 
+/// Flat card in XY plane, centred, UV 0..1 (alpha leaf cards).
+/// Two triangles; pair with an alpha texture kind (double-sided).
+pub fn card_mesh(w: f32, h: f32) -> Mesh {
+    let (hx, hy) = (w / 2.0, h / 2.0);
+    let mut m = Mesh::new();
+    let a = m.push_vert([-hx, -hy, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0]);
+    let b = m.push_vert([hx, -hy, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0]);
+    let c = m.push_vert([hx, hy, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0]);
+    let d = m.push_vert([-hx, hy, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0]);
+    m.push_tri_idx(a, b, c);
+    m.push_tri_idx(a, c, d);
+    m
+}
+
 /// Cylinder along Z, centred at the origin, height `h`, radius `r`.
 /// `segs` is the radial segment count (>= 3).
 pub fn cyl_mesh(r: f32, h: f32, segs: usize) -> Mesh {
@@ -101,8 +115,14 @@ pub fn cone_mesh(r0: f32, r1: f32, h: f32, segs: usize) -> Mesh {
     }
     for i in 0..segs {
         // Outward winding: viewed from outside, triangles are CCW.
-        m.push_tri_idx(ring0[i], ring0[i + 1], ring1[i + 1]);
-        m.push_tri_idx(ring0[i], ring1[i + 1], ring1[i]);
+        // At a cone apex one edge of each quad collapses to a point.
+        // Keep the per-sector normals, but emit only the real triangle.
+        if r0 > 0. {
+            m.push_tri_idx(ring0[i], ring0[i + 1], ring1[i + 1]);
+        }
+        if r1 > 0. {
+            m.push_tri_idx(ring0[i], ring1[i + 1], ring1[i]);
+        }
     }
 
     // Bottom cap (normal -Z) and top cap (normal +Z), as triangle fans.

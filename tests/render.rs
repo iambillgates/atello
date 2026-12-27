@@ -274,6 +274,8 @@ fn array_colors_render_shows_palette_shades() {
 /// fix the roof is dark grey (88,901 dark-grey pixels, 0 near-white).
 #[test]
 fn cottage_roof_renders_dark_grey_shingles() {
+    // Hero recipe is not published; skip on a public clone.
+    if !examples_dir().join("cottage_yellow.atello").exists() { return; }
     let scene = load_example("cottage_yellow.atello");
     let t0 = Instant::now();
     let png = render_png(&scene, 800, 800).expect("cottage must render");
@@ -579,4 +581,47 @@ fn metallic_sphere_reads_differently_from_rough() {
         mean_m * 2 < mean_r,
         "metallic and rough spheres of the same colour must read differently (means {mean_m} vs {mean_r})"
     );
+}
+
+/// Renderer v3: alpha-masked leaf cards must show holes (background
+/// through the card) and texture variation, not a solid flat quad.
+#[test]
+fn alpha_leaf_card_renders_with_holes_and_texture() {
+    let scene = eval_script(
+        "c = card(2.0) | mat(\"leaf\", color=(0.9, 0.95, 0.9), texture=\"leaf\", roughness=0.9)\n",
+    )
+    .expect("leaf card script must evaluate");
+    let (w, h, px) = decode_png(&render_png(&scene, 400, 400).expect("card must render"));
+    let mut greens = std::collections::HashSet::new();
+    let mut non_bg = 0usize;
+    for i in 0..(w * h) as usize {
+        let p = [px[i * 3], px[i * 3 + 1], px[i * 3 + 2]];
+        if !is_background(p) {
+            non_bg += 1;
+            if p[1] > p[0] && p[1] > p[2] {
+                greens.insert(p);
+            }
+        }
+    }
+    let frac = non_bg as f32 / (w * h) as f32;
+    assert!(frac > 0.05 && frac < 0.45, "alpha holes: coverage {frac:.2}");
+    assert!(greens.len() > 40, "texture variation: {} greens", greens.len());
+}
+
+/// Renderer v3: a bark-textured tube must not render as one flat colour.
+#[test]
+fn bark_texture_renders_variation() {
+    let scene = eval_script(
+        "t = tube(points=[(0,0,0),(0,0,3)], r0=0.35, r1=0.2, segs=16) | mat(\"bark\", color=(0.9,0.85,0.8), texture=\"bark\", roughness=0.95)\n",
+    )
+    .expect("bark script must evaluate");
+    let (w, h, px) = decode_png(&render_png(&scene, 400, 400).expect("tube must render"));
+    let mut colours = std::collections::HashSet::new();
+    for i in 0..(w * h) as usize {
+        let p = [px[i * 3], px[i * 3 + 1], px[i * 3 + 2]];
+        if !is_background(p) {
+            colours.insert(p);
+        }
+    }
+    assert!(colours.len() > 60, "bark variation: {} colours", colours.len());
 }

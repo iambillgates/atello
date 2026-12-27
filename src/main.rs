@@ -1,15 +1,17 @@
 //! Atello CLI.
 //!
 //!   atello spec                          print the compact Atello-Pipe spec
+//!   atello check script.atello [--json]   static diagnostics and dependencies
 //!   atello eval script.atello [--out a.glb]   build + report (+ export)
+//!   atello inspect script.atello [--part name] [--json]   check solids
 //!   atello render script.atello --out preview.png  software PNG preview
 //!   atello mcp                           start the stdio MCP server
 //!   atello version                       print the version
 
 use atello::export::write_file;
-use atello::mcp::{run_stdio, scene_report};
+use atello::mcp::{eval_report, inspect_report, run_stdio};
 use atello::render::render_png;
-use atello::script::eval_script;
+use atello::script::eval_script_lod;
 use atello::SPEC;
 use clap::{Parser, Subcommand};
 use std::io::Read;
@@ -27,6 +29,16 @@ struct Cli {
 enum Cmd {
     /// Print the compact Atello-Pipe language spec.
     Spec,
+    /// Check syntax, dependencies, types and constants without building geometry.
+    Check {
+        /// Script file, or `-` to read stdin.
+        script: PathBuf,
+        /// Emit diagnostics and the dependency graph as JSON.
+        #[arg(long)]
+        json: bool,
+        #[arg(long, default_value = "1.0")]
+        lod: f64,
+    },
     /// Evaluate a script file (or stdin with `-`) and report stats.
     Eval {
         /// Script file, or `-` to read stdin.
@@ -34,6 +46,23 @@ enum Cmd {
         /// Export paths (.glb, .stl, .obj); repeatable.
         #[arg(long = "out", short = 'o')]
         out: Vec<PathBuf>,
+        /// Level-of-detail factor scaling every segs= (0.5 = half).
+        #[arg(long, default_value = "1.0")]
+        lod: f64,
+    },
+    /// Inspect closed-solid validity, including bounded examples of defects.
+    Inspect {
+        /// Script file, or `-` to read stdin.
+        script: PathBuf,
+        /// Restrict the report to one part by name.
+        #[arg(long)]
+        part: Option<String>,
+        /// Emit the full validation report as JSON.
+        #[arg(long)]
+        json: bool,
+        /// Same level-of-detail factor as eval.
+        #[arg(long, default_value = "1.0")]
+        lod: f64,
     },
     /// Render a script file to a PNG preview (software renderer, no GPU).
     Render {
@@ -48,8 +77,11 @@ enum Cmd {
         /// Preview height in pixels.
         #[arg(long, default_value = "800")]
         height: u32,
+        /// Level-of-detail factor scaling every segs= (0.5 = half).
+        #[arg(long, default_value = "1.0")]
+        lod: f64,
     },
-    /// Start the stdio MCP server (tools: eval, export, inspect).
+    /// Start the stdio MCP server (check, eval, export, inspect).
     Mcp,
     /// Print the version.
     Version,
@@ -114,18 +146,29 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Cmd::Eval { script, out } => {
+        Cmd::Check { script, json, lod } => {
+            let report = atello::script::check_lod(&read_script(&script), lod);
+            if json {
+                print_line(&serde_json::json!(report).to_string());
+            } else {
+                print_line(&report.to_string());
+            }
+            if !report.valid {
+                std::process::exit(1);
+            }
+        }
+        Cmd::Eval { script, out, lod } => {
             let src = read_script(&script);
             let t0 = Instant::now();
-            let scene = match eval_script(&src) {
+            let scene = match eval_script_lod(&src, lod) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("eval failed: {e}");
                     std::process::exit(1);
                 }
             };
-            print_line(&format!("OK [{:.1}ms]", t0.elapsed().as_secs_f64() * 1000.0));
-            print_line(&scene_report(&scene));
+            let (report, _) = eval_report(&scene, t0.elapsed().as_secs_f64() * 1000.0);
+            print_line(&report);
             for p in &out {
                 match write_file(&scene, p) {
                     Ok(()) => print_line(&format!("exported {}", p.display())),
@@ -136,15 +179,35 @@ fn main() {
                 }
             }
         }
+        Cmd::Inspect {
+            script,
+            part,
+            json,
+            lod,
+        } => {
+            let result = eval_script_lod(&read_script(&script), lod)
+                .and_then(|scene| inspect_report(&scene, part.as_deref()));
+            match result {
+                Ok((_, validation)) if json => {
+                    print_line(&serde_json::json!(validation).to_string())
+                }
+                Ok((text, _)) => print_line(&text),
+                Err(e) => {
+                    eprintln!("inspect failed: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Cmd::Render {
             script,
             out,
             width,
             height,
+            lod,
         } => {
             let src = read_script(&script);
             let t0 = Instant::now();
-            let scene = match eval_script(&src) {
+            let scene = match eval_script_lod(&src, lod) {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("eval failed: {e}");

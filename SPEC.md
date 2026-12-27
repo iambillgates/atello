@@ -1,13 +1,14 @@
-# Atello-Pipe 0.3 — Language Spec
+# Atello-Pipe — Language Spec
 
 The full reference for the Atello-Pipe language. `atello spec` prints the same text.
 
 ```
-Atello-Pipe 0.3 — compact spec (Z-up, metres, one statement per line, # comments)
+Atello-Pipe 0.3+ — compact spec (Z-up, metres, one statement per line, # comments)
 
 STATEMENTS
   name = expr | op | op        # a part (exported unless name starts with _)
   n = 2 * 3 + 1                # scalar: numbers, + - * /, sqrt sin cos tan asin acos atan atan2 abs, pi
+  centers = [(0,0,2), ...]     # list/tuple variable: bind once, reuse in any argument (centers=centers, colors=palette, at=spots)
   _tmp = ...                   # local: kept in scene, excluded from exports
 
 PRIMITIVES (centred at origin unless placed)
@@ -17,7 +18,8 @@ PRIMITIVES (centred at origin unless placed)
   sphere(r, segs=32, at=, z0=)
   extrude2d([(x,y), ...], z0, z1, holes=[[(x,y), ...], ...])  # holes cut through (v2)
   revolve([(r,z), ...], segs=32)              # lathe profile bottom->top, r=0 auto-closes
-  tube(points=[(x,y,z), ...], r=, segs=32)    # sweep a circle along a polyline (v2)
+  card(w, h=w)                 # 2-triangle UV quad for alpha leaf cards (pair with texture="leaf" etc.)
+  tube(points=[(x,y,z), ...], r=, segs=32)    # sweep a circle along a polyline (v2); taper with r0=/r1= or radii=[...] per point; smooth=N Catmull-Rom spline through the points; UVs in metres
   arc(center=(x,y,z), radius=, tube_r=, a0=, a1=, segs=32)  # sweep along an arc in the XY plane, degrees (v2)
   text("...", size=0.2, depth=0.02)   # extruded lettering, built-in 5x7 font (v0.3.0)
 
@@ -26,10 +28,15 @@ OPERATIONS (pipeline stages after the primitive)
   scale(s) | scale(sx, sy, sz)
   add(mesh, at=[(x,y,z), ...])                # merge mesh (or copies at positions)
   cut(mesh, at=) | intersect(mesh, at=) | union(mesh, at=)  # booleans (v2); mesh may be a pipeline, e.g. cut(box(1, 0.4, 2.2) | move(0, 0, 1.1))
-  array(n, step=(dx,dy,dz), colors=[(r,g,b), ...])  # n copies total along step; colors= cycles a palette per copy (v2)
+  array(n, step=(dx,dy,dz), colors=[(r,g,b), ...])  # n copies total along step; colors= cycles a palette per copy (v2); seed=/jitter_pos=/jitter_rot=/jitter_scale=(a,b) seeded per-copy variation
+  scatter(n, seed=, area=(w,d)|radius=, min_dist=, scale=(a,b), rot_y=360, tilt=0, colors=[...], instances=true, exclude=[(x,y,r),...], exclude_rect=[(x0,y0,x1,y1),...])
+                               # seeded ground scatter (deterministic, prefix-stable); exclude zones are ground-plane (x,y), centre-point test; instances=true exports EXT_mesh_gpu_instancing (colors= cannot combine with instances yet)
+  scatter3d(n, seed=, center=(x,y,z)|centers=[...], radii=(rx,ry,rz), shell=(lo,hi), scale=(a,b), instances=true)
+                               # seeded ellipsoid-volume scatter, n per centre, full random rotation (leaf-card canopies)
+  jitter(seed=, pos=, rot=, scale=(a,b))  # seeded variation of one mesh
   radial(n, radius=, axis="z", start=0, face_out=true, center=(x,y,z), colors=[(r,g,b), ...])  # n copies around the axis line through center (v0.3.0)
   mirror("x" | "y" | "z")
-  mat("name", color=(r,g,b), metallic=0.0, roughness=0.8, texture="plaster"|"concrete"|"wood", emissive=(r,g,b))  # texture + emissive (v0.3.0)
+  mat("name", color=(r,g,b), metallic=0.0, roughness=0.8, texture="plaster"|"concrete"|"wood"|"bark"|"leaf"|"sakura"|"needle"|"grass"|"ground"|"brick"|"roof_tile"|"stone"|"metal_plate"|"fabric", texture_scale=1, seed=0, emissive=(r,g,b))
 
 PLACEMENT
   at=(x,y,z) moves a primitive; z0=Z rests its bottom at Z.
@@ -41,84 +48,190 @@ EXAMPLE — garden lantern (~0.83 m tall, v2: with its arc handle)
   glow = sphere(0.10) | move(0, 0, 0.28) | mat("glow", color=(1.0, 0.8, 0.35), metallic=0.0, roughness=0.2)
   handle = arc(center=(0, 0, 0), radius=0.24, tube_r=0.015, a0=0, a1=180, segs=24) | rot(90, 0, 0) | move(0, 0, 0.53) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
 
-NOTES (v0.3.0)
+NOTES
   - Mesh-based engine: `add` merges meshes; `cut` / `intersect` / `union` are mesh CSG (inputs must be closed, watertight, outward-facing; output normals are flat/faceted; deterministic since v0.3.0, and per-vertex colours are preserved; see src/csg.rs for limits).
   - `atello eval script.atello --out part.glb` builds + exports; `--out` also takes .stl / .obj.
-  - `atello render script.atello --out preview.png [--width 800 --height 800]` renders a software PNG preview (no GPU, no Blender) — reads COLOR_0, renders shadows + metallic (v0.3.0); textures are not shown by the renderer (they are in the GLB).
-  - `atello mcp` starts the stdio MCP server (tools: eval, export, inspect).
-  - Procedural textures (`texture="plaster"|"concrete"|"wood"`) and emissive (`emissive=(r,g,b)`) are set on `mat()` and embedded in the GLB; `text("...")` is real extruded geometry; `radial(n, ...)` arranges copies around a centre.
+  - `atello inspect script.atello [--part name] [--json]` checks solids. Read validation=VALID/INVALID on eval. Open cards are flagged. Validation is per part and allows export.
+  - `atello render script.atello --out preview.png [--width 800 --height 800]` renders a software PNG preview (no GPU, no Blender) with textures, shadows, COLOR_0 and metallic/roughness maps.
+  - `atello check file.atello [--json] [--lod 1]` checks the script before geometry. Use '-' for stdin.
+  - Assign each name once, before use. Unused underscore locals produce warnings. Put a continuation pipe at the end of the preceding line.
+  - `atello mcp` provides check, eval, export and inspect. Send the full script each time. Successful eval calls reuse unchanged assignments within this session.
+  - texture_scale > 0 divides UVs (metres per tile on planar faces). seed is a u32. New patterns always use a roughness map. Legacy textures enable one with a nonzero seed.
+  - Procedural textures and emissive (`emissive=(r,g,b)`) are set on `mat()` and embedded in the GLB; `text("...")` is real extruded geometry; `radial(n, ...)` arranges copies around a centre.
 ```
 
-## v2 features in detail
+## Static analysis and caching
 
-### Boolean cut / intersect / union (`src/csg.rs`)
-- `wall = box(4, 0.3, 3) | move(0, 0, 1.5) | cut(box(1, 0.4, 2.2) | move(0, 0, 1.1))` — cuts a real door opening through the wall.
-- The operand may be a primitive, a part name, or a full pipeline (`box(...) | move(...) | rot(...)`). An optional `at=(x,y,z)` (or a list) translates the cutter before the operation.
-- Method: polygon-split + probe classification (Goldfeather-style, no BSP tree). Inputs must be closed, watertight, outward-facing. Output normals are flat (faceted) — smooth surfaces come out flat-shaded, which is what guarantees stored normals match geometric normals exactly.
-- Limits: features thinner than ~0.2 mm are below the probe/weld epsilons; curved cutters blow up face count (a 48-seg cylinder hole is ~4k faces) — volume and watertightness stay exact. (Fixed in v0.3.0: `cut` is now deterministic — the same script evals to identical face counts every run — coplanar-face `intersect`/`union` no longer leaves a duplicate coincident triangle, and per-vertex colours (`COLOR_0`) are preserved through all three booleans. See "CSG determinism fix (v0.3.0)" below.)
-- Demo: `examples/bool_opening.atello` (wall with door + window, volume 2.58).
+`atello check FILE [--json] [--lod FACTOR]` also accepts stdin via `-`.
+Rust exposes `atello::script::check(src)` and `check_lod(src, lod)`.
+Both return a serializable `CheckReport`. The same report appears in
+`structuredContent` for the MCP tool `check` with arguments
+`{"code":"w=2\np=box(w,1,1)"}`. MCP check uses LOD 1 and leaves the scene
+and cache untouched. Errors set `isError` on MCP and exit status 1 on the
+CLI. Warnings alone allow evaluation.
 
-### Tube / arc sweep (`src/tube.rs`)
-- `tube(points=[(x,y,z), ...], r=, segs=)` — sweep a circle along a polyline. `arc(center=, radius=, tube_r=, a0=, a1=, segs=)` — sweep along a circular arc in the XY plane (angles in degrees); rotate into place with `rot`.
-- Method: parallel-transport (rotation-minimising) frames, so the tube never twists around its centreline; closed loops distribute the holonomy residual evenly so the seam closes with no twist step.
-- Limits: sharp corners pinch (a single 90° corner is visibly flattened, 0.707 area factor at the joint — subdivide sharp corners); tube radius must stay small vs. local curvature radius and shortest segment length, or neighbouring rings intersect; corners beyond ~120° degrade visibly.
-- Demo: `examples/tube_handle.atello` (lantern + arc handle, barrel + stave groove).
+- `valid` means there are no static errors. Diagnostics include `severity`,
+  `code`, `line`, `column`, `name`, `message` and an optional `suggestion`.
+  Locations start at one and count Unicode scalar values, counting each tab
+  once. Recovery resumes at likely statement boundaries. An unfinished
+  string can consume subsequent lines. Syntax errors may cause follow-up
+  diagnostics, and the graph includes only parsed assignments.
+- `graph.assignments` and `graph.edges` count nodes and distinct directed
+  dependencies. Each node gives its name, inferred kind, assignment location
+  and direct dependencies. Local meshes still appear in the scene. Lists
+  include tuples. An underscore name with no references triggers a warning.
+  An unused chain does not trigger a warning for every intermediate value.
+- A name must have a single definition before use. Duplicate assignments,
+  forward references and cycles are errors. The old evaluator could silently
+  overwrite assignments, ignore extra arguments and accept misspelled
+  options. These now fail before geometry. Transform and material modifiers
+  follow a pipe. Boolean arguments accept true, false or a numeric literal.
+  `pi` is the predefined scalar. Strings can be used as arguments. Direct
+  string assignments remain unsupported.
+- The checker folds scalar expressions using the evaluator's f64 arithmetic
+  and checks list shapes, named and positional arguments, finite values,
+  selected ranges and supported textures. The parser bounds nesting and AST
+  depth at 64 to keep recursive walks safe. Split larger expressions into
+  assignments. Dependency traversal uses an explicit stack.
+- To catch extreme counts before float-to-index conversion, explicit `segs`
+  must be integral and at least 3. Raw and effective counts are limited to
+  4,096 for the quadratic sphere grid and 65,536 for other radial primitives.
+  LOD rounding and the lower clamp of 3 still apply. `smooth` allows integers
+  0–65,536. Array, radial and scatter counts allow integers 1–1,000,000.
+  Bevel segments remain 1–128. These per-call guards do not bound the cost
+  of combinations or the total scene.
+- A clean check leaves geometry-dependent checks for runtime. Examples
+  include actual bevel edge membership and available width, UV overflow
+  on a particular mesh, feasible scatter placement, CSG and mesh validity,
+  export and rendering. Use `inspect` for closed-solid checks.
 
-### Software renderer (`src/render.rs`)
-- `atello render script.atello --out preview.png [--width 800 --height 800]` — renders a PNG preview without Blender or a GPU. Isometric camera, Lambert shading, warm key + cool fill, light-cream background, sRGB-correct colours.
-- The lantern renders in ~60 ms at 800×800; the settlement house (~15k faces) in ~80 ms.
-- Limits: no transparency, no textures (textures are in the GLB; use a GLB viewer to see them). (Fixed in v0.3.0: the renderer now reads per-vertex colours (`COLOR_0`), renders shadows from a 512×512 shadow map, and shades metallic parts with a Blinn-Phong specular highlight. See "Renderer: COLOR_0, shadows, metallic (v0.3.0)" below.)
-- Demo: `atello render examples/lantern.atello --out lantern.png`.
+The existing `eval_script` and `eval_script_lod` entry points check the
+entire script before evaluating the first assignment. They are stateless.
+Use `atello::script::IncrementalEvaluator::new()` for repeated complete scripts.
+`eval(src)` and `eval_lod(src, lod)` return `Result<(Scene, EvalStats), String>`.
+`clear()` discards the session. The MCP server maintains one session per process.
+On successful evaluation `structuredContent.incremental` contains
+`evaluated` and `reused` name lists, `cached_bytes` and `byte_limit`.
+Analysis and runtime failures keep the previous good revision. An export
+error after successful evaluation does not roll back the scene.
 
-### Extrude with holes (`src/holes.rs`)
-- `extrude2d([(x,y), ...], z0, z1, holes=[[(x,y), ...], ...])` — cuts hole polygons through the extrusion (window/door openings). Holes may be CW or CCW. A hole sharing a run of edges with the outer boundary (like a door whose bottom edge lies on the wall's bottom edge) is notch-merged, so no wall is generated under the door.
-- Method: bridge each hole to the boundary + ear-clip, with an area/topology verification safety net (a bad bridge drops the hole rather than corrupting the mesh).
-- Limits: a hole touching the boundary at a single point, or in two separate places, is dropped; a hole with no visible bridge in a deeply concave outer polygon is dropped (no constructible polygon has triggered this path — it is defensive dead code in practice). (Fixed in v0.3.0: self-intersecting holes are now detected and dropped instead of silently kept; a hole sharing a run of edges with the boundary now works even when the run spans consecutive outer edges — corner doors and full-width doors are no longer dropped. See "Extrude holes verified + fixed (v0.3.0)" below.)
-- Demo: `examples/extrude_holes.atello` (4×3 wall with door + two windows, volume 1.76).
+Cache keys hash exact statement text from the name to the last token,
+LOD bits and direct dependency hashes. Text, input names, LOD and parent hits
+are verified independently to protect against collisions. Reordering independent
+assignments preserves hits and changes output order to match the new source.
+Whitespace inside a statement can cause a miss. A change of LOD invalidates
+the entire cache. Each request still parses and checks the full script,
+folds constants and copies mesh data for the caller. Counts measure assignment
+execution only. Validation, exporting and rendering are separate work.
 
-### Per-instance colour variation (v2)
-- `array(n, step=..., colors=[(r,g,b), ...])` — cycles the palette over the copies (copy i gets `palette[i % len]`), stored as per-vertex colours (glTF `COLOR_0`, which multiplies the material colour). Deterministic.
-- Demo: `examples/array_colors.atello` (6 bricks in 3 shades, 9 tiles in 2 shades). The software renderer reads `COLOR_0` since v0.3.0, so the palette shows in `atello render` previews as well as in the GLB.
+`with_byte_limit(bytes)` changes the default 64 MiB retained payload budget.
+Entries are admitted in source order. An omitted parent makes its descendants
+miss on the next request. Zero disables retention. The budget accounts for
+entry data, identifiers, source, dependency names, list syntax, mesh arrays,
+instances and material names. Shared lists are charged per binding. Hash
+table spare storage, allocator overhead, the active scene and analysis data
+are extra. During evaluation the old and pending revisions can coexist.
+There is no cross-process, per-subexpression or multi-revision cache.
 
-### EPIPE fix (v2)
-- CLI output no longer panics on a broken pipe (`atello eval ... | head -1` exits 0). All stdout writes in `src/main.rs` go through helpers that exit quietly on `BrokenPipe`.
+Run `cargo test --test pipe_analysis` and `cargo bench --bench pipe_check -- 9`.
+The benchmark emits CSV for scalar chains and a 100-assignment session with
+unchanged, leaf and root edits. The chain timings include parsing and dropping
+the report. Session timings include scene construction or copying and drop.
 
-### Sphere pole fix (v2, found by the renderer)
-- `geom.rs` `sphere_mesh` had inverted pole conditions in v1: each pole emitted the degenerate triangle and skipped the real cap, so every sphere had a hole at both poles (visible as a tiny white dot on the lantern finial). Fixed: the conditions are swapped; spheres are now watertight with no degenerate triangles (verified at segs 8/16/32).
+## Closed-solid mesh validation
 
-## v0.3.0 updates in detail
+```sh
+echo 'wall = box(4,4,2) | cut(box(2,2,4))' | atello inspect - --json
+atello inspect model.atello --part wall --lod 0.5
+atello eval model.atello --out model.glb
+```
 
-### CSG determinism fix (v0.3.0)
-- Root cause (two causes, both proven): (1) `merge_polys` built its edge map as a `HashMap` and iterated `map.values()` — Rust's `HashMap` seeds per instance, so merge order varied run to run. (2) Greedy merging created pinched (non-simple) polygons (a repeated vertex) on fragmented CSG output; ear clipping stalled on them and the old code silently dropped the remaining vertices.
-- Fix (`src/csg.rs`, `src/mesh.rs`): `BTreeMap` for deterministic merge order; `shares_extra_vertex` skips merges that would pinch a polygon; canonical triangulation (`triangulate_mapped`, rotated to the lexicographically smallest point so both sides of a coplanar patch agree) with a `find_diagonal` fallback that splits a stalled polygon instead of dropping triangles; two-probe classification for `union` (coplanar fix); per-vertex colours are preserved through CSG (`lerp_color` at split points, merges never cross a colour boundary).
-- Proof: the minimal repro (9×0.3×2.9 wall, 3 window cuts) evals to **136 faces / 160 verts, volume 6.3450 exact, 10/10 runs identical** (was 129–138 faces, volume 2.96–9.80). The cottage script (16 `cut` openings) re-evals to **326 parts / 27,011 verts / 11,708 faces, 10/10 identical**. Rasterization coverage: zero uncovered cells (was 109–1455). Regression tests in `tests/csg.rs` (14 total).
+Rust callers can use `atello::validate::validate(&mesh)` or
+`atello::validate::validate_scene(&scene)`. Both reports implement
+`serde::Serialize`. The CLI and MCP keep their stats and append validation
+lines. MCP also returns the scene report in `structuredContent.validation`.
+CLI `inspect --json` returns that same report directly. A named inspection
+includes just that part, even a local such as `_cutter`.
 
-### Renderer: COLOR_0, shadows, metallic (v0.3.0)
-- `src/render.rs`: a 512×512 orthographic shadow map built from the key-light direction (slope-scaled bias); per-vertex colours are interpolated and multiplied by the material albedo in linear space; metallic parts get a Blinn-Phong specular highlight with diffuse scaled by (1 − metallic). For `metallic = 0` unshadowed pixels the math is exactly the old Lambert formula.
-- Proof (pixel-verified): cottage roof 33,350 near-white pixels → **0 near-white / 89,159 dark-grey pixels** (3 shades visible); `array_colors` 31,240 near-white → **0 near-white / 46,885 warm pixels**; no-colours vs all-white-colours byte-identical. Shadow: **506 grey shadow pixels** (sample shadowed ground pixel (140,142,144) vs (214,212,208) unshadowed). Metallic vs rough gold spheres: metallic half mean luminance 3 with a 146 highlight spot vs rough half mean 144. 5 new tests in `tests/render.rs` (10 total).
+- The `OK [..ms]` prefix refers to successful script evaluation and its
+  timing. Read `validation=INVALID` on the same line or JSON `valid` to
+  check geometry. Diagnostics do not block export or set a failure exit
+  code. Open surfaces such as foliage cards fail the closed-solid check
+  even when they are intentional. No geometry is repaired.
+- Scene validation covers exported parts independently. An empty selection
+  is invalid. Totals sum each part's measurements. Overlap between distinct
+  parts is neither detected nor subtracted. Use `add` to put surfaces in a
+  single mesh for intersection tests. Legacy vertex and face statistics
+  still include locals.
+- Each issue has a kind, a full count and up to three zero-based examples.
+  Text shows the first. Locations identify index offsets, original vertices,
+  triangles, triangle corners, representative edge endpoints or triangle
+  pairs. Bad indices, non-finite positions and degenerate faces are excluded
+  from the measured triangles. Check `complete` and `checked_triangles`
+  before using the numbers. Missing or invalid normals are diagnosed
+  separately and still allow geometry checks.
+- `watertight` requires exactly two opposite uses of every welded edge.
+  Edge manifoldness tests incidence regardless of direction. Vertex
+  manifoldness requires a single cyclic link. Shells are components joined
+  across edges. Euler characteristic is V − E + F over referenced welded
+  vertices, distinct undirected edges and retained triangles.
+- Area is in m² and signed volume in m³. Only closed, consistently wound,
+  manifold surfaces without detected self-intersections get
+  `orientation_checked=true`. There the validator tests volume per shell,
+  expecting positive exterior volumes and negative cavities by odd/even
+  nesting along a +X ray. In other cases the signed tetrahedron sum
+  relative to the bounding box corner is only diagnostic.
+- Instances use expanded order. If the base buffers are malformed,
+  a transform is invalid or expansion exceeds 1,000,000 vertices or
+  triangles, the report describes the base mesh with `complete=false`
+  and `valid=false`.
 
-### Extrude holes verified + fixed (v0.3.0)
-- 9 cases tested; 2 real bugs found and fixed in `src/holes.rs`: (1) self-intersecting holes with non-zero signed area were silently kept (a bowtie gave volume 2.22 instead of the plain wall 2.4); a new `is_self_intersecting()` drops them at normalisation. (2) `try_notch_merge` required every shared hole edge to lie on one outer edge, so corner doors and full-width doors were dropped; the shared run may now span consecutive outer edges (corner door 1.9600/20 faces, full-width door 0.8000/12).
-- `tests/holes.rs` 8 → **24 tests**; `tests/stress_holes.rs` `check()` now asserts (was print-only).
-- Demo: `examples/extrude_holes.atello`.
+### Numerical scope
 
-### Procedural textures + emissive (v0.3.0)
-- `mat("name", color=(r,g,b), metallic=, roughness=, texture="plaster"|"concrete"|"wood", emissive=(r,g,b))` — `texture=` selects a procedural material; `emissive=` is an sRGB colour (exported as glTF `emissiveFactor` in linear space, omitted when black). Unknown texture name is a script error.
-- `src/texture.rs`: three procedural kinds — plaster (mottling + fine grain), concrete (blotches + grain + drip streaks + speckles), wood (anisotropic grain + growth-ring lines); value-noise fBm with a wrapping lattice (seamless tiling); each kind emits two 256×256 PNGs (near-white base-colour + a normal map derived from the same heightfield); UVs in metres (one tile per metre). No external asset dependency.
-- GLB export (`src/export.rs`): each used kind contributes two textures sharing one sampler (repeat wrap); the material JSON gets `baseColorTexture` + `normalTexture`; `images`/`textures`/`samplers` are omitted when no textures are used.
-- Proof: cottage GLB 1,718,820 B, 4 images (plaster/wood colour+normal), **193 materials with baseColorTexture+normalTexture**; shophouse 2,108,372 B, 4 images (concrete/wood), **42 textured materials**; Tudor 2,922,720 B, 4 images (plaster/wood), **372 textured materials, 2 with emissiveFactor [1.0, 0.342, 0.051]**. Blender macro renders confirm visible grain/mottling on plaster and concrete (was flat solid colour) and warm glowing gable windows on the Tudor. 10 new tests (3 in `src/texture.rs` + 7 in `tests/materials.rs`).
-- Note: textures are in the GLB only — the software renderer does not sample them (it does read `COLOR_0` and `emissive`). A `texture_scale=` kwarg and renderer texture sampling are follow-ups, not in v0.3.0.
+Let S be the largest extent of the finite referenced bounding box.
+The report includes the actual tolerances. Computations use f64 on f32
+input. Position welding joins to the first representative within 5e−7 S
+across UV and normal splits. The twice-area threshold is 1e−12 S² before
+and after welding. Triangle intersection uses 1e−10 S on the welded
+surface. The near-zero shell volume threshold is 1e−15 S³. Unit normals
+allow length error 1e−4. Each corner's normalized dot with the original
+and welded face normals must exceed 1e−6 to accommodate smooth shading.
 
-### Text primitive (v0.3.0)
-- `text("SAYUR", size=0.2, depth=0.02)` — a primitive (not an op): each run of "on" pixels in a built-in 5×7 bitmap font (embedded in the binary, no external font files) becomes a thin extruded box, so the text is real geometry, not a texture. `size` = glyph height (default 0.2), `depth` = extrusion thickness along Y (default 0.02); origin at baseline/left edge; reads along +X, up +Z, faces ±Y; width = `(6·n − 1) · size/7` for `n` characters. Charset: A–Z, 0–9, space, `-., / '!? ():; + =`; lowercase auto-uppercased; empty string → empty mesh; unsupported character → clean error naming it; `size`/`depth ≤ 0` → error.
-- Demo: `examples/text_sign.atello` (shop sign, "SAYUR" cream on red + "TOKO" cream on green — legible straight-on in a Blender render). Shophouse GLB: 2,237,312 B, 233 meshes, `sign_A_text` + `sign_B_text` nodes present. 7 new tests in `tests/text.rs`.
-- `src/text.rs`.
+The median-split BVH prunes triangle pairs by bounding box. Segment
+clipping includes coplanar overlap. A legitimate shared edge or corner
+alone does not count as a crossing. Point and edge pinches are also
+checked by topology. Dense overlapping bounds and high-valence fans can
+still produce quadratic candidate counts. Run
+`cargo test --release --test validate large_sphere_bvh_budget -- --nocapture`
+for the 36,480-face sphere case (5 s release limit, 15 s debug).
 
-### Radial arrangement (v0.3.0)
-- `radial(n, radius=, axis="z", start=0, face_out=true, center=(x,y,z), colors=[(r,g,b), ...])` — arranges n copies around the axis line through `center` (default the origin). Copy i sits at angle `start + i*(360/n)` degrees in the plane perpendicular to the axis, at distance `radius` from the axis, at the input mesh's axial height. Angles are right-handed per axis (z: from +X toward +Y; x: from +Y toward +Z; y: from +Z toward +X), matching `rot`.
-- `radius` defaults to the input mesh's current radial distance (its bbox centre), so a mesh already placed at its ring needs only `radial(n)` — `groove | radial(12)` just works.
-- `face_out=true` (default) rotates each copy about the axis by its angle offset, so it keeps its orientation relative to the radial direction (like the well's hand-placed blocks); `face_out=false` translates copies to their circle positions with the input orientation unchanged. `face_out` takes `true`/`false` or `1`/`0`.
-- `colors=[c1, c2, ...]` cycles the palette per copy, like `array colors=` (stored as glTF `COLOR_0`).
-- `n=1` is a single copy placed at the start angle (at the given/inferred radius).
-- Demo: `examples/radial_demo.atello` (12 tiles around a tower cone, 8 posts around a well). 11 new tests in `tests/radial.rs`.
-- `src/script.rs` (the `radial` pipeline op); no `mesh.rs` change — it reuses `bbox` / `translated` / `rotated` / `append` / `set_copy_colors`.
+These are floating-point checks. Close gaps, nearly coplanar faces,
+ambiguous ray hits and tiny features in a large part can be misclassified.
+The validator does not check UVs, colours, material maps, shading quality,
+minimum wall thickness, manufacturing constraints or exported file bytes.
+
+## Procedural patterns
+
+```text
+wall = box(3, 0.2, 2) | mat("clay", texture="brick", color=(1,1,1), texture_scale=1.25, seed=17)
+wall2 = wall | move(3,0,0) | mat("clay2", seed=18)
+panel = box(2, 0.1, 1) | mat("steel", texture="metal_plate", metallic=0.8, roughness=0.7)
+```
+
+| Kind | Pattern |
+|---|---|
+| `brick` | Staggered fired clay with recessed mortar |
+| `roof_tile` | Overlapping rows with scalloped lips |
+| `stone` | Irregular stones from a periodic Voronoi field |
+| `metal_plate` | Brushed panels, recessed seams, screws and oxide |
+| `fabric` | Two-colour herringbone weave |
+
+- `texture_scale` defaults to 1. It must be positive and finite. The renderer, shadow pass and GLB exporter use `UV / texture_scale`. On a planar box a scale of 2 means one full tile per two metres. Cards and other meshes with normalised UVs retain their mapping. A later geometry transform can stretch the pattern. The operation leaves the original mesh UVs intact.
+- `seed` (alias `texture_seed`) is an integer from 0 through 4294967295. The default is 0. Repeated `mat` calls inherit unspecified fields and override specified fields. Instances of a part share its material. Assign different seeds to separate materials for different tiles.
+- Each new pattern produces three 256 × 256 images. Base colour is sRGB and multiplies the material tint. White gives the original colours. The normal map adds surface detail without displacing geometry. The linear `metallicRoughnessTexture` multiplies `roughness` by G and `metallic` by B. B is neutral except for oxidised steel. Set a nonzero `metallic` on metal parts. The software preview uses the same channels with its existing Blinn-Phong lighting.
+- The nine original kinds keep their original two-image layout at seed 0. A nonzero seed enables both variation and the packed map. Alpha cards keep MASK, cutoff 0.45 and double-sided rendering.
+- **Rust API.** `Material` now stores `texture_scale: f32` and `texture_seed: u32` so cloned parts, render and export agree without rewriting source UVs. For exhaustive Rust literals add these fields or use `..Default::default()`. Exhaustive matches on `TextureKind` need the five new variants. Existing image functions use seed 0. `texture::generate(kind, seed)` returns the raw maps.
+
+Render the sample panels from `examples/patterns/` with the command at the top of each file.
+
+Feature history: see [CHANGELOG.md](CHANGELOG.md).

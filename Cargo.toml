@@ -1,6 +1,6 @@
 [package]
 name = "atello"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "Atello — a Muse-native procedural 3D engine in Rust (from scratch)"
 license = "MIT"
@@ -16,9 +16,19 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 glam = "0.29"
 png = "0.18"
 
 [dev-dependencies]
 gltf = "1"
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[[bench]]
+name = "renderer"
+harness = false
+
+[[bench]]
+name = "pipe_check"
+harness = false

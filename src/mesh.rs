@@ -20,6 +20,10 @@ pub struct Mesh {
     pub uvs: Vec<[f32; 2]>,
     pub indices: Vec<u32>,
     pub colors: Vec<[f32; 3]>,
+    /// GPU-instancing transforms (experiment): when non-empty, the base
+    /// mesh is drawn once per matrix (EXT_mesh_gpu_instancing in GLB).
+    /// Empty = ordinary baked mesh. `bake()` expands to ordinary mesh.
+    pub instances: Vec<Mat4>,
 }
 
 impl Mesh {
@@ -39,6 +43,20 @@ impl Mesh {
     pub fn bbox(&self) -> Option<([f32; 3], [f32; 3])> {
         if self.positions.is_empty() {
             return None;
+        }
+        if !self.instances.is_empty() {
+            let mut base = self.clone();
+            base.instances.clear();
+            let (lo, hi) = base.bbox()?;
+            let mut mn = [f32::INFINITY; 3];
+            let mut mx = [f32::NEG_INFINITY; 3];
+            for m in &self.instances {
+                for x in [lo[0], hi[0]] { for y in [lo[1], hi[1]] { for z in [lo[2], hi[2]] {
+                    let p = m.transform_point3(Vec3::new(x, y, z)).to_array();
+                    for i in 0..3 { mn[i] = mn[i].min(p[i]); mx[i] = mx[i].max(p[i]); }
+                }}}
+            }
+            return Some((mn, mx));
         }
         let mut min = self.positions[0];
         let mut max = self.positions[0];
@@ -134,7 +152,38 @@ impl Mesh {
 
     /// Append another mesh (indices re-based). Used by `add` / `array`.
     /// Maintains the colours invariant: a side without colours gets white.
+    /// Expand instances into ordinary baked geometry.
+    pub fn bake(&self) -> Mesh {
+        if self.instances.is_empty() { return self.clone(); }
+        let mut base = self.clone();
+        base.instances.clear();
+        let mut out = Mesh::new();
+        for m in &self.instances {
+            let copy = base.transformed(m);
+            // append without re-entering bake (copy has no instances)
+            let b = out.positions.len() as u32;
+            out.positions.extend_from_slice(&copy.positions);
+            out.normals.extend_from_slice(&copy.normals);
+            out.uvs.extend_from_slice(&copy.uvs);
+            if !out.colors.is_empty() || !copy.colors.is_empty() {
+                if out.colors.is_empty() { out.colors = vec![[1.0,1.0,1.0]; b as usize]; }
+                if copy.colors.is_empty() {
+                    out.colors.extend(std::iter::repeat([1.0,1.0,1.0]).take(copy.positions.len()));
+                } else { out.colors.extend_from_slice(&copy.colors); }
+            }
+            out.indices.extend(copy.indices.iter().map(|i| i + b));
+        }
+        out
+    }
+
     pub fn append(&mut self, other: &Mesh) {
+        if !self.instances.is_empty() || !other.instances.is_empty() {
+            let baked_self = self.bake();
+            let baked_other = other.bake();
+            *self = baked_self;
+            self.append(&baked_other);
+            return;
+        }
         let base = self.positions.len() as u32;
         self.positions.extend_from_slice(&other.positions);
         self.normals.extend_from_slice(&other.normals);
@@ -179,6 +228,11 @@ impl Mesh {
     /// Normals use the inverse-transpose of the 3x3 part (correct for
     /// rotation + uniform/non-uniform scale).
     pub fn transformed(&self, m: &Mat4) -> Mesh {
+        if !self.instances.is_empty() {
+            let mut out = self.clone();
+            out.instances = self.instances.iter().map(|i| *m * *i).collect();
+            return out;
+        }
         let mut out = Mesh::new();
         out.positions = self
             .positions
@@ -232,6 +286,7 @@ impl Mesh {
     /// A mirror flips winding, so triangle order is reversed to keep
     /// outward-facing normals.
     pub fn mirrored(&self, axis: char) -> Mesh {
+        if !self.instances.is_empty() { return self.bake().mirrored(axis); }
         let (sx, sy, sz) = match axis {
             'x' => (-1.0, 1.0, 1.0),
             'y' => (1.0, -1.0, 1.0),
@@ -257,7 +312,7 @@ pub struct Part {
 /// A simple PBR material (colour + metalness + roughness, plus an
 /// optional procedural texture and an optional emissive colour).
 /// `texture` names a built-in procedural texture (`crate::texture`)
-/// exported as the material's glTF `baseColorTexture` (+ `normalTexture`);
+/// exported as base colour, normal and optional metallic/roughness maps.
 /// `emissive` is an sRGB colour exported as glTF `emissiveFactor`
 /// (linear), `[0, 0, 0]` = no emission.
 #[derive(Clone, Debug)]
@@ -267,6 +322,10 @@ pub struct Material {
     pub metallic: f32,
     pub roughness: f32,
     pub texture: Option<crate::texture::TextureKind>,
+    /// Size of one repeat in mesh UV units (metres for planar faces).
+    pub texture_scale: f32,
+    /// Procedural variation. Zero preserves the original legacy textures.
+    pub texture_seed: u32,
     pub emissive: [f32; 3],
 }
 
@@ -278,8 +337,34 @@ impl Default for Material {
             metallic: 0.0,
             roughness: 0.8,
             texture: None,
+            texture_scale: 1.0,
+            texture_seed: 0,
             emissive: [0.0, 0.0, 0.0],
         }
+    }
+}
+
+impl Material {
+    /// Convert native UVs to tile coordinates without changing the source
+    /// mesh. This also makes a second mat() an override, not another scale.
+    pub fn texture_uv(&self, uv: [f32; 2]) -> [f32; 2] {
+        uv.map(|x| x / self.texture_scale)
+    }
+
+    pub(crate) fn validate_scale(&self, mesh: &Mesh) -> Result<(), String> {
+        if !self.texture_scale.is_finite() || self.texture_scale <= 0.0 {
+            return Err("texture_scale must be finite and greater than zero".into());
+        }
+        if self.texture_scale != 1.0
+            && mesh
+                .uvs
+                .iter()
+                .flatten()
+                .any(|&x| !(x / self.texture_scale).is_finite())
+        {
+            return Err("texture_scale produces non-finite UV coordinates".into());
+        }
+        Ok(())
     }
 }
 
@@ -329,6 +414,14 @@ impl Scene {
 
     pub fn total_faces(&self) -> usize {
         self.parts.iter().map(|p| p.mesh.face_count()).sum()
+    }
+
+    /// Vertices/faces after expanding instances (what a renderer draws).
+    pub fn effective_vertices(&self) -> usize {
+        self.parts.iter().map(|p| p.mesh.vertex_count() * p.mesh.instances.len().max(1)).sum()
+    }
+    pub fn effective_faces(&self) -> usize {
+        self.parts.iter().map(|p| p.mesh.face_count() * p.mesh.instances.len().max(1)).sum()
     }
 
     /// Overall bounding box across all parts.

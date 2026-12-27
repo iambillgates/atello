@@ -3,18 +3,17 @@
 //! Syntax (one statement per line, `#` comments):
 //! ```text
 //! base = cyl(0.28, 0.06) | move(0, 0, 0.03) | mat("dark_metal", color=(0.12, 0.12, 0.14), metallic=0.8, roughness=0.4)
-//! posts = box(0.03, 0.03, 0.45) | move(0.24, 0, 0.285)
-//!         | add(box(0.03, 0.03, 0.45), at=[(-0.24, 0, 0.285), (0, 0.24, 0.285)])
+//! posts = box(0.03, 0.03, 0.45) | move(0.24, 0, 0.285) |
+//!           add(box(0.03, 0.03, 0.45), at=[(-0.24, 0, 0.285), (0, 0.24, 0.285)])
 //! m = 2.0            # scalar (numbers + - * / and sqrt/sin/cos/tan/abs/pi)
 //! ```
 //! Names starting with `_` are locals: kept in the scene but excluded
 //! from exports. Primitives are Z-up, metres, centred at the origin
 //! unless placed with `at=(x,y,z)` or `z0=Z`.
 //!
-//! `mat` also takes `texture="plaster" | "concrete" | "wood"` (a
-//! built-in procedural texture, exported as glTF `baseColorTexture` +
-//! `normalTexture`) and `emissive=(r, g, b)` (sRGB light the material
-//! emits, exported as glTF `emissiveFactor`).
+//! `mat` accepts `texture=`, `texture_scale=` and `seed=` for procedural
+//! base colour, normal and metallic/roughness maps. The `emissive=` tuple
+//! supplies an sRGB colour, exported in linear space as emissiveFactor.
 //!
 //! `radial(n, radius=, axis="z", start=0, face_out=true,
 //! center=(x,y,z), colors=[...])` arranges `n` copies around the axis
@@ -31,694 +30,146 @@ use crate::geom;
 use crate::mesh::{Material, Mesh, Part, Scene};
 use std::collections::HashMap;
 
-// ---------------------------------------------------------------------------
-// Lexer
-// ---------------------------------------------------------------------------
+use std::sync::Arc;
 
-#[derive(Debug, Clone, PartialEq)]
-enum Tok {
-    Num(f64),
-    Ident(String),
-    Str(String),
-    Eq,
-    Pipe,
-    LParen,
-    RParen,
-    LBracket,
-    RBracket,
-    Comma,
-    Plus,
-    Minus,
-    Star,
-    Slash,
-    Newline,
-    Eof,
-}
+pub(crate) mod analysis;
+mod cache;
+mod parser;
+mod signatures;
 
-#[derive(Debug, Clone)]
-struct Lexed {
-    tok: Tok,
-    line: usize,
-}
+pub use analysis::{check, check_lod, CheckReport, Diagnostic, Graph, Node, Severity};
+pub use cache::{EvalStats, IncrementalEvaluator};
+use parser::{Expr, Pos, Stmt, Value};
 
-fn lex(src: &str) -> Result<Vec<Lexed>, String> {
-    let mut out: Vec<Lexed> = Vec::new();
-    let chars: Vec<char> = src.chars().collect();
-    let mut i = 0usize;
-    let mut line = 1usize;
-    while i < chars.len() {
-        let c = chars[i];
-        match c {
-            ' ' | '\t' | '\r' => {
-                i += 1;
-            }
-            '\n' => {
-                out.push(Lexed {
-                    tok: Tok::Newline,
-                    line,
-                });
-                line += 1;
-                i += 1;
-            }
-            '#' => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-            }
-            '=' => {
-                out.push(Lexed { tok: Tok::Eq, line });
-                i += 1;
-            }
-            '|' => {
-                out.push(Lexed { tok: Tok::Pipe, line });
-                i += 1;
-            }
-            '(' => {
-                out.push(Lexed { tok: Tok::LParen, line });
-                i += 1;
-            }
-            ')' => {
-                out.push(Lexed { tok: Tok::RParen, line });
-                i += 1;
-            }
-            '[' => {
-                out.push(Lexed { tok: Tok::LBracket, line });
-                i += 1;
-            }
-            ']' => {
-                out.push(Lexed { tok: Tok::RBracket, line });
-                i += 1;
-            }
-            ',' => {
-                out.push(Lexed { tok: Tok::Comma, line });
-                i += 1;
-            }
-            '+' => {
-                out.push(Lexed { tok: Tok::Plus, line });
-                i += 1;
-            }
-            '-' => {
-                out.push(Lexed { tok: Tok::Minus, line });
-                i += 1;
-            }
-            '*' => {
-                out.push(Lexed { tok: Tok::Star, line });
-                i += 1;
-            }
-            '/' => {
-                out.push(Lexed { tok: Tok::Slash, line });
-                i += 1;
-            }
-            '"' => {
-                let mut s = String::new();
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    if chars[i] == '\\' && i + 1 < chars.len() {
-                        let n = chars[i + 1];
-                        match n {
-                            'n' => s.push('\n'),
-                            't' => s.push('\t'),
-                            '"' => s.push('"'),
-                            '\\' => s.push('\\'),
-                            _ => {
-                                s.push('\\');
-                                s.push(n);
-                            }
-                        }
-                        i += 2;
-                    } else {
-                        s.push(chars[i]);
-                        i += 1;
-                    }
-                }
-                if i >= chars.len() {
-                    return Err(format!("line {line}: unterminated string"));
-                }
-                i += 1; // closing quote
-                out.push(Lexed {
-                    tok: Tok::Str(s),
-                    line,
-                });
-            }
-            _ if c.is_ascii_digit() || c == '.' => {
-                let start = i;
-                let mut seen_dot = c == '.';
-                i += 1;
-                while i < chars.len() {
-                    let d = chars[i];
-                    if d.is_ascii_digit() {
-                        i += 1;
-                    } else if d == '.' && !seen_dot {
-                        seen_dot = true;
-                        i += 1;
-                    } else if (d == 'e' || d == 'E')
-                        && i + 1 < chars.len()
-                        && (chars[i + 1].is_ascii_digit()
-                            || chars[i + 1] == '+'
-                            || chars[i + 1] == '-')
-                    {
-                        i += 2;
-                        while i < chars.len() && chars[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                let text: String = chars[start..i].iter().collect();
-                match text.parse::<f64>() {
-                    Ok(v) => out.push(Lexed {
-                        tok: Tok::Num(v),
-                        line,
-                    }),
-                    Err(_) => return Err(format!("line {line}: bad number '{text}'")),
-                }
-            }
-            _ if c.is_ascii_alphabetic() || c == '_' => {
-                let start = i;
-                i += 1;
-                while i < chars.len()
-                    && (chars[i].is_ascii_alphanumeric() || chars[i] == '_')
-                {
-                    i += 1;
-                }
-                let text: String = chars[start..i].iter().collect();
-                out.push(Lexed {
-                    tok: Tok::Ident(text),
-                    line,
-                });
-            }
-            _ => return Err(format!("line {line}: unexpected character '{c}'")),
-        }
-    }
-    out.push(Lexed { tok: Tok::Eof, line });
-    Ok(out)
-}
-
-// ---------------------------------------------------------------------------
-// AST
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone)]
-enum Value {
-    Num(f64),
-    Str(String),
-    Ident(String),
-    Tuple(Vec<Value>),
-    List(Vec<Value>),
-    Call {
-        name: String,
-        args: Vec<Value>,
-        kwargs: Vec<(String, Value)>,
-    },
-    /// A pipeline used as a value (e.g. the cutter argument of `cut`):
-    /// `cut(box(1, 0.4, 2.2) | move(0, 0, 1.1))`.
-    Pipeline(Vec<Value>),
-    BinOp(char, Box<Value>, Box<Value>),
-    Neg(Box<Value>),
-}
-
-#[derive(Debug, Clone)]
-enum Rhs {
-    Scalar(Value),
-    Pipeline(Vec<Value>),
-    AmbiguousIdent(String),
-}
-
-#[derive(Debug, Clone)]
-struct Stmt {
-    name: String,
-    rhs: Rhs,
-    line: usize,
-}
-
-// ---------------------------------------------------------------------------
-// Parser (recursive descent)
-// ---------------------------------------------------------------------------
-
-const MESH_CALLS: &[&str] = &[
-    "box", "cyl", "cone", "sphere", "extrude2d", "revolve", "tube", "arc", "text", "move",
-    "rot", "scale", "add", "array", "radial", "mirror", "mat", "cut", "intersect", "union",
+const MATH_CALLS: &[&str] = &[
+    "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "abs",
 ];
-const MATH_CALLS: &[&str] = &["sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "abs"];
 
-struct Parser {
-    toks: Vec<Lexed>,
-    pos: usize,
-}
-
-impl Parser {
-    fn peek(&self) -> &Tok {
-        &self.toks[self.pos.min(self.toks.len() - 1)].tok
-    }
-
-    fn peek_line(&self) -> usize {
-        self.toks[self.pos.min(self.toks.len() - 1)].line
-    }
-
-    fn next(&mut self) -> Lexed {
-        let t = self.toks[self.pos.min(self.toks.len() - 1)].clone();
-        if self.pos < self.toks.len() - 1 {
-            self.pos += 1;
-        }
-        t
-    }
-
-    fn skip_newlines(&mut self) {
-        while self.peek() == &Tok::Newline {
-            self.next();
-        }
-    }
-
-    fn expect(&mut self, tok: &Tok) -> Result<Lexed, String> {
-        if self.peek() == tok {
-            Ok(self.next())
-        } else {
-            Err(format!(
-                "line {}: expected {:?}, found {:?}",
-                self.peek_line(),
-                tok,
-                self.peek()
-            ))
-        }
-    }
-
-    fn parse_script(&mut self) -> Result<Vec<Stmt>, String> {
-        let mut stmts = Vec::new();
-        loop {
-            self.skip_newlines();
-            if self.peek() == &Tok::Eof {
-                break;
-            }
-            stmts.push(self.parse_statement()?);
-            // Statement ends at a newline or EOF.
-            match self.peek() {
-                Tok::Newline => {
-                    self.next();
-                }
-                Tok::Eof => break,
-                other => {
-                    return Err(format!(
-                        "line {}: expected end of statement, found {:?}",
-                        self.peek_line(),
-                        other
-                    ))
-                }
-            }
-        }
-        Ok(stmts)
-    }
-
-    fn parse_statement(&mut self) -> Result<Stmt, String> {
-        let line = self.peek_line();
-        let name = match self.next().tok {
-            Tok::Ident(s) => s,
-            other => {
-                return Err(format!(
-                    "line {line}: statement must start with a name, found {other:?}"
-                ))
-            }
-        };
-        self.expect(&Tok::Eq)?;
-        let rhs = self.parse_rhs()?;
-        Ok(Stmt { name, rhs, line })
-    }
-
-    fn parse_rhs(&mut self) -> Result<Rhs, String> {
-        // A pipeline starts with a mesh call or a bare identifier followed
-        // by `|`. Anything else is a scalar expression (possibly a lone
-        // mesh call, which is a one-stage pipeline).
-        let first = self.parse_value()?;
-        if self.peek() == &Tok::Pipe {
-            // Pipeline: first stage must be a Call or Ident.
-            match &first {
-                Value::Call { .. } | Value::Ident(_) => {}
-                _ => {
-                    return Err(format!(
-                        "line {}: a pipeline must start with a mesh, not a number",
-                        self.peek_line()
-                    ))
-                }
-            }
-            let mut stages = vec![first];
-            while self.peek() == &Tok::Pipe {
-                self.next(); // consume '|'
-                self.skip_newlines();
-                let stage = self.parse_value()?;
-                match &stage {
-                    Value::Call { .. } | Value::Ident(_) => {}
-                    _ => {
-                        return Err(format!(
-                            "line {}: a pipeline stage must be a call or a part name",
-                            self.peek_line()
-                        ))
-                    }
-                }
-                stages.push(stage);
-            }
-            return Ok(Rhs::Pipeline(stages));
-        }
-        match &first {
-            Value::Call { name, .. } if MESH_CALLS.contains(&name.as_str()) => {
-                Ok(Rhs::Pipeline(vec![first]))
-            }
-            Value::Ident(name) => Ok(Rhs::AmbiguousIdent(name.clone())),
-            _ => Ok(Rhs::Scalar(first)),
-        }
-    }
-
-    /// Parse a full value expression (arithmetic + - * / with precedence).
-    fn parse_value(&mut self) -> Result<Value, String> {
-        self.parse_expr()
-    }
-
-    /// Parse a value that may be a pipeline (`mesh | op | op`), for use as
-    /// a call argument (e.g. the cutter of `cut(box(...) | move(...))`).
-    /// A single stage returns the value itself (no wrapper); multiple
-    /// stages return `Value::Pipeline(stages)`.
-    fn parse_pipeline_value(&mut self) -> Result<Value, String> {
-        let first = self.parse_value()?;
-        if self.peek() != &Tok::Pipe {
-            return Ok(first);
-        }
-        match &first {
-            Value::Call { .. } | Value::Ident(_) => {}
-            _ => {
-                return Err(format!(
-                    "line {}: a pipeline must start with a mesh, not a number",
-                    self.peek_line()
-                ))
-            }
-        }
-        let mut stages = vec![first];
-        while self.peek() == &Tok::Pipe {
-            self.next(); // consume '|'
-            self.skip_newlines();
-            let stage = self.parse_value()?;
-            match &stage {
-                Value::Call { .. } | Value::Ident(_) => {}
-                _ => {
-                    return Err(format!(
-                        "line {}: a pipeline stage must be a call or a part name",
-                        self.peek_line()
-                    ))
-                }
-            }
-            stages.push(stage);
-        }
-        Ok(Value::Pipeline(stages))
-    }
-
-    fn parse_expr(&mut self) -> Result<Value, String> {
-        let mut lhs = self.parse_term()?;
-        loop {
-            match self.peek() {
-                Tok::Plus => {
-                    self.next();
-                    let rhs = self.parse_term()?;
-                    lhs = Value::BinOp('+', Box::new(lhs), Box::new(rhs));
-                }
-                Tok::Minus => {
-                    self.next();
-                    let rhs = self.parse_term()?;
-                    lhs = Value::BinOp('-', Box::new(lhs), Box::new(rhs));
-                }
-                _ => break,
-            }
-        }
-        Ok(lhs)
-    }
-
-    fn parse_term(&mut self) -> Result<Value, String> {
-        let mut lhs = self.parse_factor()?;
-        loop {
-            match self.peek() {
-                Tok::Star => {
-                    self.next();
-                    let rhs = self.parse_factor()?;
-                    lhs = Value::BinOp('*', Box::new(lhs), Box::new(rhs));
-                }
-                Tok::Slash => {
-                    self.next();
-                    let rhs = self.parse_factor()?;
-                    lhs = Value::BinOp('/', Box::new(lhs), Box::new(rhs));
-                }
-                _ => break,
-            }
-        }
-        Ok(lhs)
-    }
-
-    fn parse_factor(&mut self) -> Result<Value, String> {
-        match self.peek() {
-            Tok::Minus => {
-                self.next();
-                let inner = self.parse_factor()?;
-                Ok(Value::Neg(Box::new(inner)))
-            }
-            Tok::Plus => {
-                self.next();
-                self.parse_factor()
-            }
-            _ => self.parse_primary(),
-        }
-    }
-
-    fn parse_primary(&mut self) -> Result<Value, String> {
-        let line = self.peek_line();
-        match self.next().tok {
-            Tok::Num(v) => Ok(Value::Num(v)),
-            Tok::Str(s) => Ok(Value::Str(s)),
-            Tok::Ident(name) => {
-                if self.peek() == &Tok::LParen {
-                    self.parse_call(name)
-                } else {
-                    Ok(Value::Ident(name))
-                }
-            }
-            Tok::LParen => {
-                // Tuple or parenthesised expression.
-                self.skip_newlines();
-                if self.peek() == &Tok::RParen {
-                    self.next();
-                    return Ok(Value::Tuple(vec![]));
-                }
-                let first = self.parse_value()?;
-                if self.peek() == &Tok::Comma {
-                    let mut items = vec![first];
-                    while self.peek() == &Tok::Comma {
-                        self.next();
-                        self.skip_newlines();
-                        if self.peek() == &Tok::RParen {
-                            break;
-                        }
-                        items.push(self.parse_value()?);
-                    }
-                    self.expect(&Tok::RParen)?;
-                    Ok(Value::Tuple(items))
-                } else {
-                    self.expect(&Tok::RParen)?;
-                    Ok(first)
-                }
-            }
-            Tok::LBracket => {
-                self.skip_newlines();
-                let mut items = Vec::new();
-                if self.peek() == &Tok::RBracket {
-                    self.next();
-                    return Ok(Value::List(items));
-                }
-                loop {
-                    items.push(self.parse_value()?);
-                    self.skip_newlines();
-                    match self.peek() {
-                        Tok::Comma => {
-                            self.next();
-                            self.skip_newlines();
-                            if self.peek() == &Tok::RBracket {
-                                self.next();
-                                break;
-                            }
-                        }
-                        Tok::RBracket => {
-                            self.next();
-                            break;
-                        }
-                        other => {
-                            return Err(format!(
-                                "line {line}: expected ',' or ']' in list, found {other:?}"
-                            ))
-                        }
-                    }
-                }
-                Ok(Value::List(items))
-            }
-            other => Err(format!("line {line}: unexpected {other:?}")),
-        }
-    }
-
-    fn parse_call(&mut self, name: String) -> Result<Value, String> {
-        let line = self.peek_line();
-        self.expect(&Tok::LParen)?;
-        let mut args: Vec<Value> = Vec::new();
-        let mut kwargs: Vec<(String, Value)> = Vec::new();
-        self.skip_newlines();
-        if self.peek() == &Tok::RParen {
-            self.next();
-            return Ok(Value::Call { name, args, kwargs });
-        }
-        loop {
-            self.skip_newlines();
-            // kwarg: ident '=' value
-            if let Tok::Ident(k) = self.peek().clone() {
-                // Look ahead one token for '='.
-                let save = self.pos;
-                self.next();
-                if self.peek() == &Tok::Eq {
-                    self.next();
-                    let v = self.parse_value()?;
-                    kwargs.push((k, v));
-                } else {
-                    self.pos = save;
-                    args.push(self.parse_pipeline_value()?);
-                }
-            } else {
-                args.push(self.parse_pipeline_value()?);
-            }
-            self.skip_newlines();
-            match self.peek() {
-                Tok::Comma => {
-                    self.next();
-                    self.skip_newlines();
-                    if self.peek() == &Tok::RParen {
-                        self.next();
-                        break;
-                    }
-                }
-                Tok::RParen => {
-                    self.next();
-                    break;
-                }
-                other => {
-                    return Err(format!(
-                        "line {line}: expected ',' or ')' in call '{name}', found {other:?}"
-                    ))
-                }
-            }
-        }
-        Ok(Value::Call { name, args, kwargs })
+fn binary(op: char, a: f64, b: f64) -> f64 {
+    match op {
+        '+' => a + b,
+        '-' => a - b,
+        '*' => a * b,
+        '/' => a / b,
+        _ => unreachable!(),
     }
 }
 
-// ---------------------------------------------------------------------------
-// Evaluator
-// ---------------------------------------------------------------------------
+fn math(name: &str, args: &[f64]) -> Option<f64> {
+    Some(match (name, args) {
+        ("sqrt", [a]) => a.sqrt(),
+        ("sin", [a]) => a.sin(),
+        ("cos", [a]) => a.cos(),
+        ("tan", [a]) => a.tan(),
+        ("asin", [a]) => a.asin(),
+        ("acos", [a]) => a.acos(),
+        ("atan", [a]) => a.atan(),
+        ("abs", [a]) => a.abs(),
+        ("atan2", [a, b]) => a.atan2(*b),
+        _ => return None,
+    })
+}
+
+#[derive(Clone)]
+enum Binding {
+    Scalar(f64),
+    List(Arc<Value>),
+    Mesh(Box<Part>),
+}
 
 struct Evaluator {
     scalars: HashMap<String, f64>,
+    // Keep list literals as DAG nodes. Consumers resolve one level at a
+    // time instead of eagerly expanding aliases into exponential trees.
+    lists: HashMap<String, Arc<Value>>,
+    parts: HashMap<String, usize>,
     scene: Scene,
+    lod: f64,
 }
-
 impl Evaluator {
-    pub fn new() -> Self {
-        let mut scalars = HashMap::new();
-        scalars.insert("pi".to_string(), std::f64::consts::PI);
-        Evaluator {
-            scalars,
+    fn new(lod: f64) -> Self {
+        Self {
+            scalars: HashMap::from([("pi".into(), std::f64::consts::PI)]),
+            lists: HashMap::new(),
+            parts: HashMap::new(),
             scene: Scene::new(),
+            lod,
         }
     }
-
-    fn eval_stmts(&mut self, stmts: &[Stmt]) -> Result<Scene, String> {
-        for stmt in stmts {
-            self.eval_stmt(stmt)?;
-        }
-        Ok(std::mem::take(&mut self.scene))
-    }
-
-    fn eval_stmt(&mut self, stmt: &Stmt) -> Result<(), String> {
-        match &stmt.rhs {
-            Rhs::Scalar(v) => {
-                let n = self.eval_num(v).map_err(|e| self.err(stmt.line, e))?;
-                self.scalars.insert(stmt.name.clone(), n);
-                Ok(())
+    fn bind(&mut self, name: &str, value: Binding) {
+        self.scalars.remove(name);
+        match value {
+            Binding::Scalar(n) => {
+                self.scalars.insert(name.into(), n);
             }
-            Rhs::AmbiguousIdent(name) => {
-                if let Some(&n) = self.scalars.get(name) {
-                    self.scalars.insert(stmt.name.clone(), n);
-                    Ok(())
-                } else if let Some(part) = self.scene.get(name) {
-                    let mut clone = part.clone();
-                    clone.name = stmt.name.clone();
-                    self.scene.set(clone);
-                    Ok(())
-                } else {
-                    Err(self.err(
-                        stmt.line,
-                        format!("unknown name '{name}' (not a scalar or a part)"),
-                    ))
-                }
+            Binding::List(list) => {
+                self.lists.insert(name.into(), list);
             }
-            Rhs::Pipeline(stages) => {
-                let part = self
-                    .eval_pipeline(stages, &stmt.name)
-                    .map_err(|e| self.err(stmt.line, e))?;
-                self.scene.set(part);
-                Ok(())
+            Binding::Mesh(part) => {
+                self.parts.insert(name.into(), self.scene.parts.len());
+                self.scene.parts.push(*part);
             }
         }
     }
-
-    fn err(&self, line: usize, msg: String) -> String {
-        format!("line {line}: {msg}")
+    fn part(&self, name: &str) -> Option<&Part> {
+        self.parts.get(name).and_then(|i| self.scene.parts.get(*i))
+    }
+    fn eval_stmt(&mut self, stmt: &Stmt) -> Result<Binding, String> {
+        let v = &stmt.rhs;
+        let stages = match &v.kind {
+            Expr::List(_) | Expr::Tuple(_) => return Ok(Binding::List(Arc::new(v.clone()))),
+            Expr::Ident(id) if self.lists.contains_key(id) => {
+                return Ok(Binding::List(self.lists[id].clone()))
+            }
+            Expr::Ident(id) if self.parts.contains_key(id) => std::slice::from_ref(v),
+            Expr::Call { name, .. } if !MATH_CALLS.contains(&name.as_str()) => {
+                std::slice::from_ref(v)
+            }
+            Expr::Pipeline(stages) => stages.as_slice(),
+            _ => return self.eval_num(v).map(Binding::Scalar),
+        };
+        self.eval_pipeline(stages, &stmt.name)
+            .map(Box::new)
+            .map(Binding::Mesh)
+    }
+    fn resolve<'a>(&'a self, v: &'a Value) -> &'a Value {
+        if let Expr::Ident(name) = &v.kind {
+            if let Some(list) = self.lists.get(name) {
+                return list;
+            }
+        }
+        v
     }
 
     /// Evaluate a numeric expression.
     fn eval_num(&self, v: &Value) -> Result<f64, String> {
-        match v {
-            Value::Num(n) => Ok(*n),
-            Value::Ident(name) => self
+        match &self.resolve(v).kind {
+            Expr::Num(n) => Ok(*n),
+            Expr::Ident(name) => self
                 .scalars
                 .get(name)
                 .copied()
                 .ok_or_else(|| format!("unknown scalar '{name}'")),
-            Value::BinOp(op, l, r) => {
+            Expr::BinOp(op, l, r) => {
                 let a = self.eval_num(l)?;
                 let b = self.eval_num(r)?;
-                Ok(match op {
-                    '+' => a + b,
-                    '-' => a - b,
-                    '*' => a * b,
-                    '/' => a / b,
-                    _ => return Err(format!("bad operator '{op}'")),
-                })
+                Ok(binary(*op, a, b))
             }
-            Value::Neg(inner) => Ok(-self.eval_num(inner)?),
-            Value::Call { name, args, .. } if MATH_CALLS.contains(&name.as_str()) => {
+            Expr::Neg(inner) => Ok(-self.eval_num(inner)?),
+            Expr::Call { name, args, .. } if MATH_CALLS.contains(&name.as_str()) => {
                 let nums: Vec<f64> = args
                     .iter()
                     .map(|a| self.eval_num(a))
                     .collect::<Result<_, _>>()?;
-                match (name.as_str(), nums.len()) {
-                    ("sqrt", 1) => Ok(nums[0].sqrt()),
-                    ("sin", 1) => Ok(nums[0].sin()),
-                    ("cos", 1) => Ok(nums[0].cos()),
-                    ("tan", 1) => Ok(nums[0].tan()),
-                    ("asin", 1) => Ok(nums[0].asin()),
-                    ("acos", 1) => Ok(nums[0].acos()),
-                    ("atan", 1) => Ok(nums[0].atan()),
-                    ("atan2", 2) => Ok(nums[0].atan2(nums[1])),
-                    ("abs", 1) => Ok(nums[0].abs()),
-                    _ => Err(format!("bad math call '{name}'")),
-                }
+                math(name, &nums).ok_or_else(|| format!("bad math call '{name}'"))
             }
             _ => Err("expected a number".to_string()),
         }
     }
 
     fn eval_num_list(&self, v: &Value) -> Result<Vec<f64>, String> {
-        match v {
-            Value::List(items) | Value::Tuple(items) => {
+        match &self.resolve(v).kind {
+            Expr::List(items) | Expr::Tuple(items) => {
                 items.iter().map(|x| self.eval_num(x)).collect()
             }
             _ => Err("expected a list or tuple of numbers".to_string()),
@@ -763,10 +214,10 @@ impl Evaluator {
     /// A boolean kwarg: the language has no boolean literals, so accept
     /// the idents `true` / `false` or a number (non-zero = true).
     fn eval_bool(&self, v: &Value) -> Result<bool, String> {
-        match v {
-            Value::Num(n) => Ok(*n != 0.0),
-            Value::Ident(s) if s == "true" => Ok(true),
-            Value::Ident(s) if s == "false" => Ok(false),
+        match &self.resolve(v).kind {
+            Expr::Num(n) => Ok(*n != 0.0),
+            Expr::Ident(s) if s == "true" => Ok(true),
+            Expr::Ident(s) if s == "false" => Ok(false),
             _ => Err("expected true/false or 1/0".to_string()),
         }
     }
@@ -784,14 +235,13 @@ impl Evaluator {
     /// Evaluate a value that must produce a mesh (primitive call, part ref,
     /// or a pipeline such as `box(1, 0.4, 2.2) | move(0, 0, 1.1)`).
     fn eval_mesh_value(&self, v: &Value) -> Result<Mesh, String> {
-        match v {
-            Value::Ident(name) => self
-                .scene
-                .get(name)
+        match &self.resolve(v).kind {
+            Expr::Ident(name) => self
+                .part(name)
                 .map(|p| p.mesh.clone())
                 .ok_or_else(|| format!("unknown part '{name}'")),
-            Value::Call { name, args, kwargs } => self.eval_primitive(name, args, kwargs),
-            Value::Pipeline(stages) => {
+            Expr::Call { name, args, kwargs } => self.eval_primitive(name, args, kwargs),
+            Expr::Pipeline(stages) => {
                 let (mesh, _material) = self.eval_pipeline_mesh(stages)?;
                 Ok(mesh)
             }
@@ -806,16 +256,22 @@ impl Evaluator {
         args: &[Value],
         kwargs: &[(String, Value)],
     ) -> Result<Mesh, String> {
-        let segs = match Self::kwarg(kwargs, "segs") {
+        let segs_raw = match Self::kwarg(kwargs, "segs") {
             Some(v) => self.eval_num(v)? as usize,
             None => 32,
         };
+        let segs = ((segs_raw as f64 * self.lod).round() as usize).max(3);
         let mut mesh = match name {
             "box" => {
                 let sx = self.f32_arg(args, 0, "box")?;
                 let sy = self.f32_arg(args, 1, "box")?;
                 let sz = self.f32_arg(args, 2, "box")?;
                 geom::box_mesh(sx, sy, sz)
+            }
+            "card" => {
+                let w = self.f32_arg(args, 0, "card").unwrap_or(1.0);
+                let h = self.f32_arg(args, 1, "card").unwrap_or(w);
+                geom::card_mesh(w, h)
             }
             "cyl" => {
                 let r = self.f32_arg(args, 0, "cyl")?;
@@ -865,18 +321,43 @@ impl Evaluator {
                     .or_else(|| Self::kwarg(kwargs, "points"))
                     .ok_or_else(|| "tube needs points=[(x,y,z), ...]".to_string())?;
                 let points = self.eval_vec3_list(points_v)?;
-                let r = match Self::kwarg(kwargs, "r") {
-                    Some(v) => self.eval_num(v)? as f32,
-                    None => self.f32_arg(args, 1, "tube")?,
+                // tube(..., r=) | r0=/r1= taper | radii=[...] per point
+                let radii: Vec<f32> = match Self::kwarg(kwargs, "radii") {
+                    Some(v) => self.eval_num_list(v)?.iter().map(|n| *n as f32).collect(),
+                    None => Vec::new(),
                 };
-                crate::tube::tube_mesh(&points, r, segs)
+                let r_default = match Self::kwarg(kwargs, "r") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => self.f32_arg(args, 1, "tube").unwrap_or(0.05),
+                };
+                let r0 = match Self::kwarg(kwargs, "r0") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => r_default,
+                };
+                let r1 = match Self::kwarg(kwargs, "r1") {
+                    Some(v) => self.eval_num(v)? as f32,
+                    None => r_default,
+                };
+                // tube(..., smooth=N): Catmull-Rom spline through the
+                // control points, N subdivisions per span (round-4:
+                // no more kinked two-cylinder trunks).
+                let smooth = match Self::kwarg(kwargs, "smooth") {
+                    Some(v) => self.eval_num(v)? as usize,
+                    None => 1,
+                };
+                if smooth > 1 && points.len() >= 3 {
+                    let (pts, rads) = catmull_rom(&points, &radii, smooth);
+                    crate::tube::tube_mesh_radii(&pts, &rads, r0, r1, segs)
+                } else {
+                    crate::tube::tube_mesh_radii(&points, &radii, r0, r1, segs)
+                }
             }
             "text" => {
                 // text("SAYUR", size=0.2, depth=0.02): built-in 5x7
                 // bitmap font (see text.rs) as extruded geometry.
                 // Origin at the baseline, left edge of the first glyph.
-                let s = match args.first() {
-                    Some(Value::Str(s)) => s.clone(),
+                let s = match args.first().map(|v| &v.kind) {
+                    Some(Expr::Str(s)) => s.clone(),
                     _ => {
                         return Err(
                             "text needs a string, e.g. text(\"SAYUR\", size=0.2)".to_string()
@@ -936,9 +417,9 @@ impl Evaluator {
 
     /// `axis="x"|"y"|"z"` rotates a Z-axis primitive onto the given axis.
     fn apply_axis(&self, mesh: Mesh, kwargs: &[(String, Value)]) -> Result<Mesh, String> {
-        match Self::kwarg(kwargs, "axis") {
+        match Self::kwarg(kwargs, "axis").map(|v| &self.resolve(v).kind) {
             None => Ok(mesh),
-            Some(Value::Str(a)) => match a.as_str() {
+            Some(Expr::Str(a)) => match a.as_str() {
                 "z" => Ok(mesh),
                 "x" => Ok(mesh.rotated(0.0, 90.0, 0.0)),
                 "y" => Ok(mesh.rotated(90.0, 0.0, 0.0)),
@@ -949,8 +430,8 @@ impl Evaluator {
     }
 
     fn eval_profile(&self, v: &Value) -> Result<Vec<(f32, f32)>, String> {
-        match v {
-            Value::List(items) => items
+        match &self.resolve(v).kind {
+            Expr::List(items) => items
                 .iter()
                 .map(|x| self.eval_vec2(x).map(|p| (p[0], p[1])))
                 .collect(),
@@ -960,16 +441,16 @@ impl Evaluator {
 
     /// A list of (x, y) profiles (for `extrude2d(..., holes=[...])`).
     fn eval_profile_list(&self, v: &Value) -> Result<Vec<Vec<(f32, f32)>>, String> {
-        match v {
-            Value::List(items) => items.iter().map(|x| self.eval_profile(x)).collect(),
+        match &self.resolve(v).kind {
+            Expr::List(items) => items.iter().map(|x| self.eval_profile(x)).collect(),
             _ => Err("holes must be a list of profiles".to_string()),
         }
     }
 
     /// A list of (x, y, z) points (for `tube(points=[...])`).
     fn eval_vec3_list(&self, v: &Value) -> Result<Vec<[f32; 3]>, String> {
-        match v {
-            Value::List(items) => items.iter().map(|x| self.eval_vec3(x)).collect(),
+        match &self.resolve(v).kind {
+            Expr::List(items) => items.iter().map(|x| self.eval_vec3(x)).collect(),
             _ => Err("expected a list of (x, y, z) points".to_string()),
         }
     }
@@ -982,6 +463,68 @@ impl Evaluator {
             mesh,
             material,
         })
+    }
+
+    fn eval_bevel(
+        &self,
+        mesh: &Mesh,
+        args: &[Value],
+        kwargs: &[(String, Value)],
+    ) -> Result<Mesh, String> {
+        use crate::bevel::MAX_SEGMENTS;
+        let mut params = [None; 3];
+        if args.len() > params.len() {
+            return Err("bevel expects edges, width and optional segments".into());
+        }
+        for (slot, arg) in params.iter_mut().zip(args) {
+            *slot = Some(arg);
+        }
+        for (name, value) in kwargs {
+            let slot = match name.as_str() {
+                "edges" => 0,
+                "width" => 1,
+                "segments" => 2,
+                _ => return Err(format!("bevel: unknown parameter '{name}'")),
+            };
+            if params[slot].replace(value).is_some() {
+                return Err(format!("bevel: duplicate parameter '{name}'"));
+            }
+        }
+        let width = self
+            .eval_num(params[1].ok_or("bevel requires width")?)
+            .map_err(|e| format!("bevel: invalid width: {e}"))? as f32;
+        let segments = params[2]
+            .map(|v| self.eval_num(v))
+            .transpose()
+            .map_err(|e| format!("bevel: invalid segments: {e}"))?
+            .unwrap_or(1.0);
+        if segments.fract() != 0.0 || !(1.0..=MAX_SEGMENTS as f64).contains(&segments) {
+            return Err(format!(
+                "bevel: segments must be an integer in 1..={MAX_SEGMENTS}"
+            ));
+        }
+        let edges = match params[0].map(|v| &self.resolve(v).kind) {
+            Some(Expr::Str(s)) if s == "all" => crate::bevel::feature_edges(mesh)?,
+            Some(Expr::List(items)) => {
+                let mut edges = Vec::new();
+                for item in items {
+                    let pair = self
+                        .eval_num_list(item)
+                        .map_err(|e| format!("bevel: invalid edge: {e}"))?;
+                    if pair.len() != 2
+                        || pair
+                            .iter()
+                            .any(|&i| i.fract() != 0.0 || !(0.0..=u32::MAX as f64).contains(&i))
+                    {
+                        return Err("bevel: each edge needs two nonnegative integer indices".into());
+                    }
+                    edges.push((pair[0] as u32, pair[1] as u32));
+                }
+                edges
+            }
+            _ => return Err("bevel requires edges=[(i,j), ...] or edges=\"all\"".into()),
+        };
+        crate::bevel::bevel(mesh, &edges, width, segments as usize)
     }
 
     /// Evaluate a CSG operand: a mesh value (primitive, part, or pipeline
@@ -1000,12 +543,12 @@ impl Evaluator {
         match Self::kwarg(kwargs, "at") {
             None => Ok(vec![other]),
             Some(at_v) => {
-                let spots: Vec<[f32; 3]> = match at_v {
-                    Value::List(items) => items
+                let spots: Vec<[f32; 3]> = match &self.resolve(at_v).kind {
+                    Expr::List(items) => items
                         .iter()
                         .map(|x| self.eval_vec3(x))
                         .collect::<Result<_, _>>()?,
-                    single => vec![self.eval_vec3(single)?],
+                    _ => vec![self.eval_vec3(at_v)?],
                 };
                 Ok(spots
                     .into_iter()
@@ -1024,18 +567,17 @@ impl Evaluator {
         let mut mesh: Mesh;
         let mut material = Material::default();
         // First stage: a primitive call or a part reference.
-        match &stages[0] {
-            Value::Call {
+        match &stages[0].kind {
+            Expr::Call {
                 name,
                 args,
                 kwargs,
             } => {
                 mesh = self.eval_primitive(name, args, kwargs)?;
             }
-            Value::Ident(ref_name) => {
+            Expr::Ident(ref_name) => {
                 let part = self
-                    .scene
-                    .get(ref_name)
+                    .part(ref_name)
                     .ok_or_else(|| format!("unknown part '{ref_name}'"))?;
                 mesh = part.mesh.clone();
                 material = part.material.clone();
@@ -1044,8 +586,8 @@ impl Evaluator {
         }
         // Remaining stages: operations.
         for stage in &stages[1..] {
-            match stage {
-                Value::Call {
+            match &stage.kind {
+                Expr::Call {
                     name,
                     args,
                     kwargs,
@@ -1060,8 +602,8 @@ impl Evaluator {
                     }
                     "scale" => {
                         let s = if args.len() == 1 {
-                            match &args[0] {
-                                Value::Tuple(_) | Value::List(_) => self.eval_vec3(&args[0])?,
+                            match &self.resolve(&args[0]).kind {
+                                Expr::Tuple(_) | Expr::List(_) => self.eval_vec3(&args[0])?,
                                 _ => {
                                     let v = self.eval_num(&args[0])? as f32;
                                     [v, v, v]
@@ -1081,12 +623,12 @@ impl Evaluator {
                             None => mesh.append(&other),
                             Some(at_v) => {
                                 // One tuple = one copy; a list = one copy each.
-                                let spots: Vec<[f32; 3]> = match at_v {
-                                    Value::List(items) => items
+                                let spots: Vec<[f32; 3]> = match &self.resolve(at_v).kind {
+                                    Expr::List(items) => items
                                         .iter()
                                         .map(|x| self.eval_vec3(x))
                                         .collect::<Result<_, _>>()?,
-                                    single => vec![self.eval_vec3(single)?],
+                                    _ => vec![self.eval_vec3(at_v)?],
                                 };
                                 for p in spots {
                                     mesh.append(&other.translated(p[0], p[1], p[2]));
@@ -1094,19 +636,29 @@ impl Evaluator {
                             }
                         }
                     }
+                    "bevel" => mesh = self.eval_bevel(&mesh, args, kwargs)?,
                     "cut" => {
+                        // CSG works on baked geometry: expand instances
+                        // first or copies would silently vanish.
+                        mesh = mesh.bake();
                         for cutter in self.eval_csg_operand(args, kwargs)? {
-                            mesh = crate::csg::cut(&mesh, &cutter);
+                            mesh = crate::csg::cut(&mesh, &cutter.bake());
                         }
                     }
                     "intersect" => {
+                        // CSG works on baked geometry: expand instances
+                        // first or copies would silently vanish.
+                        mesh = mesh.bake();
                         for cutter in self.eval_csg_operand(args, kwargs)? {
-                            mesh = crate::csg::intersect(&mesh, &cutter);
+                            mesh = crate::csg::intersect(&mesh, &cutter.bake());
                         }
                     }
                     "union" => {
+                        // CSG works on baked geometry: expand instances
+                        // first or copies would silently vanish.
+                        mesh = mesh.bake();
                         for cutter in self.eval_csg_operand(args, kwargs)? {
-                            mesh = crate::csg::union(&mesh, &cutter);
+                            mesh = crate::csg::union(&mesh, &cutter.bake());
                         }
                     }
                     "array" => {
@@ -1120,22 +672,46 @@ impl Evaluator {
                         }
                         let copy_verts = mesh.vertex_count();
                         let base = mesh.clone();
+                        // array(..., seed=, jitter_pos=, jitter_rot=,
+                        //       jitter_scale=(a,b)) seeded per-copy variation
+                        let jseed = kw_seed(self, kwargs)?;
+                        let jpos = kw_num(self, kwargs, "jitter_pos", 0.0)?;
+                        let jrot = kw_num(self, kwargs, "jitter_rot", 0.0)?;
+                        let (jslo, jshi) = kw_range(self, kwargs, "jitter_scale", (1.0, 1.0))?;
+                        let jitter_on = jpos != 0.0 || jrot != 0.0 || jslo != 1.0 || jshi != 1.0;
+                        if jitter_on {
+                            mesh = jittered(&base, jseed, 0, jpos, jrot, jslo, jshi);
+                        }
                         for i in 1..n {
                             let f = i as f32;
-                            mesh.append(
-                                &base.translated(step[0] * f, step[1] * f, step[2] * f),
-                            );
+                            let placed = base.translated(step[0] * f, step[1] * f, step[2] * f);
+                            if jitter_on {
+                                // jitter around the copy's own centre
+                                let c = placed.bbox().map(|(lo, hi)|
+                                    [(lo[0]+hi[0])/2.0, (lo[1]+hi[1])/2.0, lo[2]]);
+                                let local = match c {
+                                    Some(c) => placed.translated(-c[0], -c[1], -c[2]),
+                                    None => placed.clone(),
+                                };
+                                let j = jittered(&local, jseed, i as u64, jpos, jrot, jslo, jshi);
+                                mesh.append(&match c {
+                                    Some(c) => j.translated(c[0], c[1], c[2]),
+                                    None => j,
+                                });
+                            } else {
+                                mesh.append(&placed);
+                            }
                         }
                         // Per-instance colour variation (v2): colors=[c1, c2, ...]
                         // cycles the palette over the copies (copy i gets
                         // palette[i % len]), stored as per-vertex colours.
                         if let Some(colors_v) = Self::kwarg(kwargs, "colors") {
-                            let palette = match colors_v {
-                                Value::List(items) => items
+                            let palette = match &self.resolve(colors_v).kind {
+                                Expr::List(items) => items
                                     .iter()
                                     .map(|x| self.eval_vec3(x))
                                     .collect::<Result<Vec<_>, _>>()?,
-                                single => vec![self.eval_vec3(single)?],
+                                _ => vec![self.eval_vec3(colors_v)?],
                             };
                             mesh.set_copy_colors(copy_verts, n, &palette);
                         }
@@ -1163,9 +739,9 @@ impl Evaluator {
                         if n == 0 {
                             return Err("radial needs n >= 1".to_string());
                         }
-                        let axis = match Self::kwarg(kwargs, "axis") {
+                        let axis = match Self::kwarg(kwargs, "axis").map(|v| &self.resolve(v).kind) {
                             None => 'z',
-                            Some(Value::Str(a)) => match a.as_str() {
+                            Some(Expr::Str(a)) => match a.as_str() {
                                 "x" | "y" | "z" => a.chars().next().unwrap(),
                                 _ => {
                                     return Err(format!(
@@ -1283,26 +859,233 @@ impl Evaluator {
                         mesh = out;
                         // Per-copy colour variation, like array colors=.
                         if let Some(colors_v) = Self::kwarg(kwargs, "colors") {
-                            let palette = match colors_v {
-                                Value::List(items) => items
+                            let palette = match &self.resolve(colors_v).kind {
+                                Expr::List(items) => items
                                     .iter()
                                     .map(|x| self.eval_vec3(x))
                                     .collect::<Result<Vec<_>, _>>()?,
-                                single => vec![self.eval_vec3(single)?],
+                                _ => vec![self.eval_vec3(colors_v)?],
                             };
                             mesh.set_copy_colors(copy_verts, n, &palette);
                         }
                     }
+
+                    "jitter" => {
+                        // jitter(seed=, pos=, rot=, scale=(a,b)): seeded
+                        // random transform of this mesh (deterministic).
+                        let seed = kw_seed(self, kwargs)?;
+                        let pos = kw_num(self, kwargs, "pos", 0.0)?;
+                        let rot = kw_num(self, kwargs, "rot", 0.0)?;
+                        let (slo, shi) = kw_range(self, kwargs, "scale", (1.0, 1.0))?;
+                        mesh = jittered(&mesh, seed, 0, pos, rot, slo, shi);
+                    }
+                    "scatter" => {
+                        // scatter(n, seed=, area=(w,d) | radius=, min_dist=,
+                        //   scale=(a,b), rot_y=deg, tilt=deg, colors=[...],
+                        //   instances=true,
+                        //   exclude=[(x,y,r),...],          // ground-plane circles
+                        //   exclude_rect=[(x0,y0,x1,y1),...]) // ground-plane rects
+                        // Exclusion zones are in Atello ground-plane (x,y)
+                        // coordinates, same frame scatter places copies in;
+                        // a candidate centre inside any zone is rejected
+                        // (attempt counter still advances, so placement stays
+                        // deterministic and prefix-stable).
+                        // Seeded copies on the ground plane (z of input kept).
+                        // Copy transforms are hash(seed, attempt): raising n
+                        // keeps earlier copies identical (prefix-stable).
+                        let n = self.num_arg(args, 0, "scatter")? as usize;
+                        if n == 0 { return Err("scatter needs n >= 1".to_string()); }
+                        let seed = kw_seed(self, kwargs)?;
+                        let min_dist = kw_num(self, kwargs, "min_dist", 0.0)?;
+                        let (slo, shi) = kw_range(self, kwargs, "scale", (1.0, 1.0))?;
+                        let rot_y = kw_num(self, kwargs, "rot_y", 360.0)?;
+                        let tilt = kw_num(self, kwargs, "tilt", 0.0)?;
+                        let use_instances = match Self::kwarg(kwargs, "instances") {
+                            Some(v) => self.eval_bool(v)?,
+                            None => false,
+                        };
+                        let area = match Self::kwarg(kwargs, "area") {
+                            Some(v) => Some(self.eval_vec2(v)?),
+                            None => None,
+                        };
+                        let radius = kw_num(self, kwargs, "radius", 0.0)?;
+                        let exclude: Vec<[f32; 3]> = match Self::kwarg(kwargs, "exclude") {
+                            Some(v) => self.eval_vec3_list(v)?,
+                            None => Vec::new(),
+                        };
+                        if exclude.iter().any(|c| c[2] < 0.0) {
+                            return Err("scatter exclude radius must be >= 0".to_string());
+                        }
+                        let exclude_rect: Vec<[f32; 4]> = match Self::kwarg(kwargs, "exclude_rect").map(|v| &self.resolve(v).kind) {
+                            Some(Expr::List(items)) => items.iter().map(|it| {
+                                let nums = self.eval_num_list(it)?;
+                                if nums.len() != 4 {
+                                    return Err("exclude_rect entries are (x0,y0,x1,y1)".to_string());
+                                }
+                                Ok([nums[0] as f32, nums[1] as f32, nums[2] as f32, nums[3] as f32])
+                            }).collect::<Result<Vec<_>, _>>()?,
+                            Some(_) => return Err("exclude_rect must be a list of (x0,y0,x1,y1)".to_string()),
+                            None => Vec::new(),
+                        };
+                        if area.is_none() && radius <= 0.0 {
+                            return Err("scatter needs area=(w,d) or radius=".to_string());
+                        }
+                        let base = mesh.bake();
+                        let copy_verts = base.vertex_count();
+                        let mut placed: Vec<[f32; 2]> = Vec::new();
+                        let mut mats: Vec<glam::Mat4> = Vec::new();
+                        let mut attempt: u64 = 0;
+                        let max_attempts = (n as u64) * 200 + 1000;
+                        while mats.len() < n && attempt < max_attempts {
+                            let a = attempt;
+                            attempt += 1;
+                            let (x, y) = if let Some([w, d]) = area {
+                                (crate::rng::range(seed, a, 1, -w / 2.0, w / 2.0),
+                                 crate::rng::range(seed, a, 2, -d / 2.0, d / 2.0))
+                            } else {
+                                let ang = crate::rng::range(seed, a, 1, 0.0, std::f32::consts::TAU);
+                                let rr = radius * crate::rng::hash01(seed, a, 2).sqrt();
+                                (rr * ang.cos(), rr * ang.sin())
+                            };
+                            if min_dist > 0.0 && placed.iter().any(|p| {
+                                (p[0]-x).powi(2) + (p[1]-y).powi(2) < min_dist * min_dist
+                            }) { continue; }
+                            if exclude.iter().any(|c| {
+                                (x - c[0]).powi(2) + (y - c[1]).powi(2) < c[2] * c[2]
+                            }) { continue; }
+                            if exclude_rect.iter().any(|r| {
+                                x >= r[0].min(r[2]) && x <= r[0].max(r[2])
+                                    && y >= r[1].min(r[3]) && y <= r[1].max(r[3])
+                            }) { continue; }
+                            placed.push([x, y]);
+                            let s = crate::rng::range(seed, a, 3, slo, shi);
+                            let rz = crate::rng::range(seed, a, 4, -rot_y / 2.0, rot_y / 2.0);
+                            let rx = crate::rng::range(seed, a, 5, -tilt, tilt);
+                            let ry = crate::rng::range(seed, a, 6, -tilt, tilt);
+                            let m = glam::Mat4::from_translation(glam::Vec3::new(x, y, 0.0))
+                                * glam::Mat4::from_euler(glam::EulerRot::XYZ,
+                                    rx.to_radians(), ry.to_radians(), rz.to_radians())
+                                * glam::Mat4::from_scale(glam::Vec3::splat(s));
+                            mats.push(m);
+                        }
+                        if mats.len() < n {
+                            return Err(format!(
+                                "scatter placed only {}/{n} (min_dist/exclude too large for area)",
+                                mats.len()));
+                        }
+                        if use_instances && Self::kwarg(kwargs, "colors").is_some() {
+                            return Err("scatter colors= cannot combine with instances=true yet (per-instance colour not exported)".to_string());
+                        }
+                        if use_instances {
+                            let mut out = base;
+                            out.instances = mats;
+                            mesh = out;
+                        } else {
+                            let mut out = Mesh::new();
+                            for m in &mats { out.append(&base.transformed(m)); }
+                            mesh = out;
+                            if let Some(colors_v) = Self::kwarg(kwargs, "colors") {
+                                let palette = match &self.resolve(colors_v).kind {
+                                    Expr::List(items) => items.iter()
+                                        .map(|x| self.eval_vec3(x))
+                                        .collect::<Result<Vec<_>, _>>()?,
+                                    _ => vec![self.eval_vec3(colors_v)?],
+                                };
+                                // seeded palette pick, not cycling
+                                if mesh.colors.len() != mesh.positions.len() {
+                                    mesh.colors = vec![[1.0,1.0,1.0]; mesh.positions.len()];
+                                }
+                                for i in 0..n {
+                                    let pick = (crate::rng::hash01(seed, i as u64, 7)
+                                        * palette.len() as f32) as usize;
+                                    let c = palette[pick.min(palette.len()-1)];
+                                    let st = i * copy_verts;
+                                    let en = ((i+1)*copy_verts).min(mesh.colors.len());
+                                    for v in &mut mesh.colors[st..en] { *v = c; }
+                                }
+                            }
+                        }
+                    }
                     "mirror" => {
-                        let axis = match args.first() {
-                            Some(Value::Str(a)) => a.chars().next().unwrap_or('x'),
+                        let axis = match args.first().map(|v| &v.kind) {
+                            Some(Expr::Str(a)) => a.chars().next().unwrap_or('x'),
                             _ => 'x',
                         };
                         mesh = mesh.mirrored(axis);
                     }
+                    "scatter3d" => {
+                        // scatter3d(n, seed=, center=(x,y,z),
+                        //   radii=(rx,ry,rz), shell=(lo,hi),
+                        //   scale=(a,b), instances=true)
+                        // Seeded copies in an ellipsoid volume (canopy
+                        // leaf cards). shell = radial fraction band;
+                        // full random rotation per copy. Deterministic
+                        // and prefix-stable like scatter.
+                        let n = self.num_arg(args, 0, "scatter3d")? as usize;
+                        if n == 0 { return Err("scatter3d needs n >= 1".to_string()); }
+                        let seed = kw_seed(self, kwargs)?;
+                        let center = match Self::kwarg(kwargs, "center") {
+                            Some(v) => self.eval_vec3(v)?,
+                            None => [0.0, 0.0, 0.0],
+                        };
+                        // centers=[...]: n copies per centre, one part
+                        // (canopy clusters without 100+ draw calls).
+                        let centers: Vec<[f32; 3]> = match Self::kwarg(kwargs, "centers").map(|v| &self.resolve(v).kind) {
+                            Some(Expr::List(items)) => items.iter()
+                                .map(|x| self.eval_vec3(x)).collect::<Result<_, _>>()?,
+                            _ => vec![center],
+                        };
+                        let radii = match Self::kwarg(kwargs, "radii") {
+                            Some(v) => self.eval_vec3(v)?,
+                            None => [1.0, 1.0, 1.0],
+                        };
+                        let (shlo, shhi) = kw_range(self, kwargs, "shell", (0.0, 1.0))?;
+                        let (slo, shi) = kw_range(self, kwargs, "scale", (1.0, 1.0))?;
+                        let use_instances = match Self::kwarg(kwargs, "instances") {
+                            Some(v) => self.eval_bool(v)?,
+                            None => true,
+                        };
+                        let base = mesh.bake();
+                        let mut mats: Vec<glam::Mat4> = Vec::with_capacity(n * centers.len());
+                        for (ci, center) in centers.iter().enumerate() {
+                        for i in 0..n {
+                            let a = (ci as u64) * 100_003 + i as u64;
+                            // uniform direction on sphere
+                            let z = crate::rng::range(seed, a, 21, -1.0, 1.0);
+                            let th = crate::rng::range(seed, a, 22, 0.0, std::f32::consts::TAU);
+                            let rr = (1.0 - z * z).max(0.0).sqrt();
+                            let dir = [rr * th.cos(), rr * th.sin(), z];
+                            let f = shlo + (shhi - shlo)
+                                * crate::rng::hash01(seed, a, 23).cbrt();
+                            let pos = glam::Vec3::new(
+                                center[0] + dir[0] * radii[0] * f,
+                                center[1] + dir[1] * radii[1] * f,
+                                center[2] + dir[2] * radii[2] * f,
+                            );
+                            let s = crate::rng::range(seed, a, 24, slo, shi);
+                            let q = glam::Quat::from_euler(
+                                glam::EulerRot::XYZ,
+                                crate::rng::range(seed, a, 25, 0.0, std::f32::consts::TAU),
+                                crate::rng::range(seed, a, 26, 0.0, std::f32::consts::TAU),
+                                crate::rng::range(seed, a, 27, 0.0, std::f32::consts::TAU),
+                            );
+                            mats.push(glam::Mat4::from_scale_rotation_translation(
+                                glam::Vec3::splat(s), q, pos));
+                        }
+                        }
+                        if use_instances {
+                            let mut out = base;
+                            out.instances = mats;
+                            mesh = out;
+                        } else {
+                            let mut out = Mesh::new();
+                            for m in &mats { out.append(&base.transformed(m)); }
+                            mesh = out;
+                        }
+                    }
                     "mat" => {
-                        let mat_name = match args.first() {
-                            Some(Value::Str(s)) => s.clone(),
+                        let mat_name = match args.first().map(|v| &v.kind) {
+                            Some(Expr::Str(s)) => s.clone(),
                             _ => "default".to_string(),
                         };
                         let mut mat = Material {
@@ -1318,24 +1101,33 @@ impl Evaluator {
                         if let Some(v) = Self::kwarg(kwargs, "roughness") {
                             mat.roughness = self.eval_num(v)? as f32;
                         }
-                        // texture="plaster" | "concrete" | "wood": a
-                        // built-in procedural texture (see texture.rs),
-                        // exported as the material's baseColorTexture
-                        // (+ normalTexture). Unknown names are an error.
                         if let Some(v) = Self::kwarg(kwargs, "texture") {
-                            match v {
-                                Value::Str(name) => {
-                                    mat.texture = Some(
-                                        crate::texture::TextureKind::from_name(name)
-                                            .ok_or_else(|| {
-                                                format!(
-                                                    "unknown texture '{name}' (want plaster, concrete or wood)"
-                                                )
-                                            })?,
-                                    );
-                                }
-                                _ => return Err("texture must be a string".to_string()),
+                            let Expr::Str(name) = &v.kind else {
+                                return Err("texture must be a string".into());
+                            };
+                            mat.texture = Some(
+                                crate::texture::TextureKind::from_name(name)
+                                    .ok_or_else(|| format!("unknown texture '{name}'"))?,
+                            );
+                        }
+                        if let Some(v) = Self::kwarg(kwargs, "texture_scale") {
+                            mat.texture_scale = self
+                                .eval_num(v)
+                                .map_err(|e| format!("texture_scale: {e}"))?
+                                as f32;
+                            mat.validate_scale(&mesh)?;
+                        }
+                        let seed = Self::kwarg(kwargs, "seed");
+                        let alias = Self::kwarg(kwargs, "texture_seed");
+                        if seed.is_some() && alias.is_some() {
+                            return Err("mat: specify only one of seed and texture_seed".into());
+                        }
+                        if let Some(v) = seed.or(alias) {
+                            let n = self.eval_num(v).map_err(|e| format!("mat seed: {e}"))?;
+                            if !(0.0..=u32::MAX as f64).contains(&n) || n.fract() != 0.0 {
+                                return Err("mat seed must be an integer in 0..=4294967295".into());
                             }
+                            mat.texture_seed = n as u32;
                         }
                         // emissive=(r,g,b): sRGB colour of light the
                         // material emits (glTF emissiveFactor, linear).
@@ -1346,7 +1138,7 @@ impl Evaluator {
                     }
                     other => return Err(format!("unknown operation '{other}'")),
                 },
-                Value::Ident(_) => {
+                Expr::Ident(_) => {
                     return Err("a part name can only start a pipeline".to_string())
                 }
                 _ => return Err("bad pipeline stage".to_string()),
@@ -1356,11 +1148,107 @@ impl Evaluator {
     }
 }
 
-/// Parse + evaluate an Atello-Pipe script into a scene.
+/// Catmull-Rom subdivision of control points (+ per-point radii).
+fn catmull_rom(points: &[[f32; 3]], radii: &[f32], sub: usize)
+    -> (Vec<[f32; 3]>, Vec<f32>) {
+    let n = points.len();
+    let get = |i: i32| points[i.clamp(0, n as i32 - 1) as usize];
+    let getr = |i: i32| -> f32 {
+        if radii.is_empty() { 0.0 }
+        else { radii[i.clamp(0, radii.len() as i32 - 1) as usize] }
+    };
+    let mut pts = Vec::new();
+    let mut rads = Vec::new();
+    for i in 0..n - 1 {
+        let (p0, p1, p2, p3) = (get(i as i32 - 1), get(i as i32),
+                                get(i as i32 + 1), get(i as i32 + 2));
+        for j in 0..sub {
+            let t = j as f32 / sub as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let mut p = [0.0f32; 3];
+            for k in 0..3 {
+                p[k] = 0.5 * ((2.0 * p1[k])
+                    + (-p0[k] + p2[k]) * t
+                    + (2.0 * p0[k] - 5.0 * p1[k] + 4.0 * p2[k] - p3[k]) * t2
+                    + (-p0[k] + 3.0 * p1[k] - 3.0 * p2[k] + p3[k]) * t3);
+            }
+            pts.push(p);
+            if !radii.is_empty() {
+                rads.push(getr(i as i32) * (1.0 - t) + getr(i as i32 + 1) * t);
+            }
+        }
+    }
+    pts.push(points[n - 1]);
+    if !radii.is_empty() { rads.push(getr(n as i32 - 1)); }
+    (pts, rads)
+}
+
+fn kw_seed(ev: &Evaluator, kwargs: &[(String, Value)]) -> Result<u64, String> {
+    match Evaluator::kwarg(kwargs, "seed") {
+        Some(v) => Ok(ev.eval_num(v)? as i64 as u64),
+        None => Ok(0),
+    }
+}
+fn kw_num(ev: &Evaluator, kwargs: &[(String, Value)], key: &str, dflt: f32) -> Result<f32, String> {
+    match Evaluator::kwarg(kwargs, key) {
+        Some(v) => Ok(ev.eval_num(v)? as f32),
+        None => Ok(dflt),
+    }
+}
+fn kw_range(ev: &Evaluator, kwargs: &[(String, Value)], key: &str, dflt: (f32, f32))
+    -> Result<(f32, f32), String> {
+    match Evaluator::kwarg(kwargs, key) {
+        Some(v) => {
+            let nums = ev.eval_num_list(v)?;
+            if nums.len() != 2 { return Err(format!("{key} needs (lo, hi)")); }
+            Ok((nums[0] as f32, nums[1] as f32))
+        }
+        None => Ok(dflt),
+    }
+}
+/// Seeded random transform: pos jitter +-pos on x/y, rot jitter +-rot
+/// degrees on x/y and full spin on z when rot>=180, uniform scale range.
+/// Rotates/scales about the mesh bbox centre-bottom.
+fn jittered(mesh: &Mesh, seed: u64, index: u64, pos: f32, rot: f32, slo: f32, shi: f32) -> Mesh {
+    let s = crate::rng::range(seed, index, 13, slo, shi);
+    let dx = crate::rng::range(seed, index, 11, -pos, pos);
+    let dy = crate::rng::range(seed, index, 12, -pos, pos);
+    let rz = if rot >= 180.0 {
+        crate::rng::range(seed, index, 14, -180.0, 180.0)
+    } else {
+        crate::rng::range(seed, index, 14, -rot, rot)
+    };
+    let rx = crate::rng::range(seed, index, 15, -rot.min(30.0), rot.min(30.0));
+    let ry = crate::rng::range(seed, index, 16, -rot.min(30.0), rot.min(30.0));
+    let m = glam::Mat4::from_translation(glam::Vec3::new(dx, dy, 0.0))
+        * glam::Mat4::from_euler(glam::EulerRot::XYZ,
+            rx.to_radians(), ry.to_radians(), rz.to_radians())
+        * glam::Mat4::from_scale(glam::Vec3::splat(s));
+    mesh.transformed(&m)
+}
+
+/// Parse, check the complete script and evaluate it once.
 pub fn eval_script(src: &str) -> Result<Scene, String> {
-    let toks = lex(src)?;
-    let mut parser = Parser { toks, pos: 0 };
-    let stmts = parser.parse_script()?;
-    let mut ev = Evaluator::new();
-    ev.eval_stmts(&stmts)
+    eval_script_lod(src, 1.0)
+}
+
+/// Evaluate with a level-of-detail factor applied to radial segments.
+pub fn eval_script_lod(src: &str, lod: f64) -> Result<Scene, String> {
+    let program = analysis::prepare(src, lod);
+    if !program.report.valid {
+        return Err(program.report.to_string());
+    }
+    let mut ev = Evaluator::new(program.lod);
+    for stmt in &program.stmts {
+        let value = ev.eval_stmt(stmt).map_err(|e| runtime_error(stmt, e))?;
+        ev.bind(&stmt.name, value);
+    }
+    Ok(ev.scene)
+}
+
+fn runtime_error(stmt: &Stmt, e: String) -> String {
+    format!(
+        "line {}:{}: '{}': {e}",
+        stmt.at.line, stmt.at.column, stmt.name
+    )
 }

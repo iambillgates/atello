@@ -1,86 +1,30 @@
-//! Mesh CSG (boolean cut / intersect / union) — Atello v2.
+//! Closed triangle solid booleans. Work in a shared unit frame in f64.
 //!
-//! Original implementation, written for Atello. No external CSG code.
+//! Small rectilinear meshes keep the canonical plane grid used for
+//! architectural cuts. On curved or oblique meshes use only finite
+//! triangle intersection segments (see `arrangement`). Extending every
+//! tangent plane across both solids creates remote slivers and can grow
+//! the intermediate mesh by orders of magnitude.
 //!
-//! # Algorithm
+//! Classify fragments against the other operand. Coincident patches have
+//! one owner, independent of colour or the triangulation on the other side.
+//! Weld geometric positions before making normal, UV and colour splits.
+//! Output uses flat normals reconstructed from the final f32 positions.
 //!
-//! Polygon-split + probe classification (a Goldfeather-style BSP CSG
-//! without an explicit BSP tree):
-//!
-//! 1. Merge each input mesh's coplanar triangles into polygons (box
-//!    faces become quads, cylinder caps become ngons). This step is
-//!    what makes the output watertight: if splitting worked on
-//!    triangles, the two sides of a shared edge would be subdivided by
-//!    *different* triangulation diagonals (the wall face's diagonal
-//!    crosses the door-jamb edge at a different point than the jamb
-//!    face's diagonal does), so the edge would never match up. With
-//!    polygons, every shared-edge endpoint is a triple-plane
-//!    intersection, computed the same way on both sides.
-//! 2. Split every polygon of `a` by every (deduplicated) plane of `a`
-//!    and `b` combined, and vice versa, with Sutherland–Hodgman
-//!    half-space clipping. Splitting by the union of both plane sets
-//!    (not just the other mesh's) is what keeps chained booleans
-//!    watertight: a fragment's extent along a shared edge can be
-//!    bounded by a plane of its own mesh, and both sides need that
-//!    vertex. After this, no fragment straddles the other solid's
-//!    surface, so a single probe point classifies the whole fragment.
-//! 3. Triangulate each fragment (ear clipping, so concave polygons
-//!    from extrude caps work) and classify each triangle by a probe
-//!    point just inside (or, for the cutter faces of a subtraction,
-//!    just outside) its own solid, tested against the other solid
-//!    with ray-casting parity. Probing from the fragment's own surface
-//!    — rather than classifying the centroid directly — is what makes
-//!    coplanar faces behave: a fragment lying in the other solid's
-//!    surface plane is classified by which side its own solid sits on.
-//! 4. Keep the fragments belonging to the result, flipping the
-//!    cutter's faces for a subtraction, and rebuild an indexed mesh
-//!    with flat normals (each output triangle's stored normal is its
-//!    exact geometric normal, so renders never show black backfaces).
-//!
-//! All internal math is f64; inputs/outputs are f32 `Mesh` values.
-//! A vertex-welding pass merges split points that agree to 0.1 mm so
-//! shared edges are shared vertices, keeping the output watertight.
-//!
-//! The output is deterministic: merge order, triangulation diagonals
-//! and fragment classification are pure functions of the input meshes
-//! (sorted edge map, canonical triangulation, no hash iteration).
-//! Per-vertex colours (`COLOR_0`) are preserved: split points
-//! interpolate colours with the same factor as positions, and merges
-//! never cross a colour boundary.
-//!
-//! # Scope / limits (honest)
-//!
-//! * Inputs must be closed, watertight, outward-facing triangle meshes
-//!   (everything `geom.rs` produces qualifies). Open or self-intersecting
-//!   input gives undefined output.
-//! * Output normals are flat (faceted). A smooth cylinder/sphere that
-//!   goes through CSG comes out flat-shaded — that is what guarantees
-//!   stored normals match geometric normals exactly.
-//! * Coplanar overlapping faces are handled for all three ops: the
-//!   shared patch is triangulated identically on both sides (canonical
-//!   triangulation — the same polygon up to rotation / winding gives
-//!   the same diagonals), so coincident duplicates are exact and are
-//!   removed by the output dedup; for `union`, a second probe just
-//!   outside the fragment's own solid drops interior faces lying in
-//!   the other solid's surface plane. A cutter face exactly flush
-//!   with (touching, not overlapping) a target face is the same
-//!   coplanar case.
-//! * Very thin features (< ~0.2 mm) are below the probe/weld epsilons
-//!   and are not supported.
+//! Inputs must be closed outward-oriented solids. Floating point limits
+//! apply to near coincidences and extreme ratios of feature sizes. Point
+//! or edge-only contact in a union is intrinsically non-manifold. See SPEC.md.
+mod arrangement;
+mod collapse;
 
 use crate::mesh::Mesh;
+use glam::DVec3;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Distance (metres) below which a vertex counts as lying in a plane.
-const PLANE_EPS: f64 = 1e-7;
-/// Probe offset (metres) from a fragment's surface when classifying it.
-/// Must be >> PLANE_EPS and << the smallest real feature.
-const PROBE_EPS: f64 = 1e-4;
-/// Weld tolerance (metres): split points closer than this are one vertex.
-const WELD_TOL: f64 = 1e-4;
-/// |Newell vector| (= 2 * area) below which a polygon/triangle is
-/// degenerate and dropped.
-const MIN_AREA2: f64 = 1e-12;
+// Dimensionless in the common working frame. PLANE_EPS handles f64
+// arithmetic, not a physical manufacturing tolerance.
+const PLANE_EPS: f64 = 1e-11;
+const MIN_AREA2: f64 = 1e-16;
 
 // ---------------------------------------------------------------------------
 // Small f64 vector helpers
@@ -177,7 +121,7 @@ impl Tri {
 fn mesh_tris(m: &Mesh) -> Vec<Tri> {
     let mut out = Vec::with_capacity(m.face_count());
     let has_colors = !m.colors.is_empty();
-    for t in m.indices.chunks_exact(3) {
+    for t in m.indices.as_chunks::<3>().0 {
         let p = [
             f32_to_v3(m.positions[t[0] as usize]),
             f32_to_v3(m.positions[t[1] as usize]),
@@ -193,7 +137,7 @@ fn mesh_tris(m: &Mesh) -> Vec<Tri> {
             [[1.0, 1.0, 1.0]; 3]
         };
         let tri = Tri { p, c };
-        if tri.area2() > MIN_AREA2 {
+        if tri.area2() > 0. {
             out.push(tri);
         }
     }
@@ -230,7 +174,11 @@ fn tris_bbox(tris: &[Tri]) -> Option<(V3, V3)> {
 }
 
 fn bboxes_disjoint(a: (V3, V3), b: (V3, V3)) -> bool {
-    a.0[0] > b.1[0] || b.0[0] > a.1[0] || a.0[1] > b.1[1] || b.0[1] > a.1[1] || a.0[2] > b.1[2]
+    a.0[0] > b.1[0]
+        || b.0[0] > a.1[0]
+        || a.0[1] > b.1[1]
+        || b.0[1] > a.1[1]
+        || a.0[2] > b.1[2]
         || b.0[2] > a.1[2]
 }
 
@@ -273,14 +221,13 @@ fn lerp_color(a: [f32; 3], b: [f32; 3], t: f64) -> [f32; 3] {
     ]
 }
 
-/// Quantised plane key: (normal * 1000, d * 1000). Two triangles of one
-/// flat face agree far tighter than 1 mm; distinct faces do not.
+/// Rectilinear grid key in normalized coordinates.
 fn plane_key(n: V3, d: f64) -> (i64, i64, i64, i64) {
     (
-        (n[0] * 1000.0).round() as i64,
-        (n[1] * 1000.0).round() as i64,
-        (n[2] * 1000.0).round() as i64,
-        (d * 1000.0).round() as i64,
+        (n[0] * 1e11).round() as i64,
+        (n[1] * 1e11).round() as i64,
+        (n[2] * 1e11).round() as i64,
+        (d * 1e11).round() as i64,
     )
 }
 
@@ -345,8 +292,9 @@ fn merge_polys(tris: &[Tri]) -> Vec<Poly> {
         // "forward" means the poly traverses the edge from the smaller
         // key to the larger key. A BTreeMap (not HashMap) keeps the
         // iteration order — and therefore the merge order — deterministic.
-        let mut map: BTreeMap<((u64, u64, u64), (u64, u64, u64)), Vec<(usize, usize, bool)>> =
-            BTreeMap::new();
+        type Key = (u64, u64, u64);
+        type Incident = (usize, usize, bool);
+        let mut map = BTreeMap::<(Key, Key), Vec<Incident>>::new();
         for (pi, poly) in polys.iter().enumerate() {
             let Some(poly) = poly else { continue };
             for i in 0..poly.len() {
@@ -355,7 +303,11 @@ fn merge_polys(tris: &[Tri]) -> Vec<Poly> {
                 if a == b {
                     continue;
                 }
-                let (key, fwd) = if a < b { ((a, b), true) } else { ((b, a), false) };
+                let (key, fwd) = if a < b {
+                    ((a, b), true)
+                } else {
+                    ((b, a), false)
+                };
                 map.entry(key).or_default().push((pi, i, fwd));
             }
         }
@@ -504,7 +456,7 @@ fn clip_poly(poly: &Poly, plane: &Plane) -> (Poly, Poly) {
 }
 
 /// Split every polygon by every plane, dropping zero-area slivers
-/// (|Newell| ≤ MIN_AREA2, i.e. area ≤ 5e-13 m²) as they arise. The
+/// (|Newell| ≤ MIN_AREA2) as they arise. The
 /// resulting fragments never straddle any of the given planes.
 fn split_all(polys: &[Poly], planes: &[Plane]) -> Vec<Poly> {
     let mut frags: Vec<Poly> = polys.to_vec();
@@ -683,8 +635,7 @@ fn triangulate_2d(poly: &[[f64; 2]]) -> Vec<[usize; 3]> {
 /// Canonical: the working order is CCW starting at the
 /// lexicographically smallest point, so the same polygon (up to
 /// rotation / winding) always triangulates along the same diagonals.
-/// The two sides of a coplanar shared patch therefore agree, and the
-/// output dedup removes the coincident duplicate.
+/// This also keeps the rectilinear grid independent of polygon rotation.
 ///
 /// If ear clipping stalls — a vertex lying exactly on an ear's edge
 /// blocks every ear — the polygon is split along a valid interior
@@ -887,7 +838,7 @@ fn ray_tri(origin: V3, dir: V3, tri: &Tri, near_edge: &mut bool) -> Option<f64> 
         return None;
     }
     let t = dot(e2, qv) * inv;
-    if t <= 1e-9 {
+    if t <= 1e-13 {
         return None; // behind the origin, or starting on the surface
     }
     if u < EDGE_TOL || v < EDGE_TOL || u + v > 1.0 - EDGE_TOL {
@@ -915,7 +866,11 @@ fn ray_hit_count(tris: &[Tri], origin: V3, dir: V3) -> Option<usize> {
 fn point_inside(tris: &[Tri], bbox: Option<(V3, V3)>, p: V3) -> bool {
     // Outside the bounding box => definitely outside.
     if let Some((lo, hi)) = bbox {
-        if p[0] < lo[0] || p[0] > hi[0] || p[1] < lo[1] || p[1] > hi[1] || p[2] < lo[2]
+        if p[0] < lo[0]
+            || p[0] > hi[0]
+            || p[1] < lo[1]
+            || p[1] > hi[1]
+            || p[2] < lo[2]
             || p[2] > hi[2]
         {
             return false;
@@ -934,16 +889,20 @@ fn point_inside(tris: &[Tri], bbox: Option<(V3, V3)>, p: V3) -> bool {
             return count % 2 == 1;
         }
     }
-    // All directions ambiguous (essentially impossible for real input):
-    // fall back to the first direction's raw count.
-    match ray_hit_count(tris, p, normalize(DIRS[0])) {
-        Some(count) => count % 2 == 1,
-        None => false,
-    }
+    // Repeating a ray through a shared vertex cannot resolve parity.
+    // For this rare case use the signed solid angle (4 pi inside).
+    let angle: f64 = tris
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.p.map(|q| normalize(sub(q, p)));
+            2. * dot(a, cross(b, c)).atan2(1. + dot(a, b) + dot(b, c) + dot(c, a))
+        })
+        .sum();
+    angle.abs() > std::f64::consts::TAU
 }
 
 // ---------------------------------------------------------------------------
-// Output assembly: flat normals + vertex welding + duplicate removal
+// Output assembly: geometric welding, cancellation and flat normals
 // ---------------------------------------------------------------------------
 
 /// Planar UVs from the dominant axis of the normal — the same convention
@@ -961,118 +920,106 @@ fn planar_uv(p: V3, n: [f32; 3]) -> [f32; 2] {
     }
 }
 
-struct Builder {
-    mesh: Mesh,
-    grid: HashMap<(i64, i64, i64), Vec<u32>>,
-    seen_tris: HashSet<(u32, u32, u32)>,
-    /// True when either input carried per-vertex colours: the output
-    /// then carries one colour per vertex too (white where an input
-    /// had none — same convention as `Mesh::append`).
-    has_colors: bool,
+/// Move to a common frame only after identifying disjoint pairs. The
+/// source data stays f64 until the last conversion to stored positions.
+struct Frame {
+    origin: DVec3,
+    span: f64,
 }
 
-impl Builder {
-    fn new(has_colors: bool) -> Self {
-        Builder {
-            mesh: Mesh::new(),
-            grid: HashMap::new(),
-            seen_tris: HashSet::new(),
-            has_colors,
-        }
-    }
-
-    fn cell(p: V3) -> (i64, i64, i64) {
-        (
-            (p[0] / WELD_TOL).floor() as i64,
-            (p[1] / WELD_TOL).floor() as i64,
-            (p[2] / WELD_TOL).floor() as i64,
-        )
-    }
-
-    /// Find an existing vertex within weld tolerance with a matching
-    /// normal, UV and colour, or create a new one. (A colour break is
-    /// like a normal break: the two sides need separate vertices, or
-    /// the shared vertex could only carry one colour.)
-    fn vertex(&mut self, p: V3, n: [f32; 3], uv: [f32; 2], c: [f32; 3]) -> u32 {
-        let (cx, cy, cz) = Self::cell(p);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    let key = (cx + dx, cy + dy, cz + dz);
-                    if let Some(cands) = self.grid.get(&key) {
-                        for &idx in cands {
-                            let q = self.mesh.positions[idx as usize];
-                            let qn = self.mesh.normals[idx as usize];
-                            let quv = self.mesh.uvs[idx as usize];
-                            let dp = [
-                                (q[0] as f64 - p[0]).abs(),
-                                (q[1] as f64 - p[1]).abs(),
-                                (q[2] as f64 - p[2]).abs(),
-                            ];
-                            let color_ok = if self.has_colors {
-                                color_close(self.mesh.colors[idx as usize], c)
-                            } else {
-                                true
-                            };
-                            if dp[0] <= WELD_TOL && dp[1] <= WELD_TOL && dp[2] <= WELD_TOL
-                                && (qn[0] - n[0]).abs() < 1e-3
-                                && (qn[1] - n[1]).abs() < 1e-3
-                                && (qn[2] - n[2]).abs() < 1e-3
-                                && (quv[0] - uv[0]).abs() < 1e-3
-                                && (quv[1] - uv[1]).abs() < 1e-3
-                                && color_ok
-                            {
-                                return idx;
-                            }
-                        }
-                    }
-                }
+impl Frame {
+    fn prepare(&self, tris: &mut [Tri], (lo, hi): (V3, V3)) {
+        let lo = DVec3::from_array(lo);
+        let span = (DVec3::from_array(hi) - lo).max_element();
+        let points: Vec<_> = tris
+            .iter()
+            .flat_map(|t| t.p.map(DVec3::from_array))
+            .collect();
+        // Same seam radius as validate(), applied separately per input.
+        let ids = crate::surface::weld(&points, lo, span * 5e-7);
+        for (i, t) in tris.iter_mut().enumerate() {
+            for k in 0..3 {
+                t.p[k] = ((points[ids[3 * i + k]] - self.origin) / self.span).to_array();
             }
         }
-        let idx = if self.has_colors {
-            self.mesh.push_vert_c(v3_to_f32(p), n, uv, c)
-        } else {
-            self.mesh.push_vert(v3_to_f32(p), n, uv)
-        };
-        self.grid.entry((cx, cy, cz)).or_default().push(idx);
-        idx
     }
 
-    /// Push one triangle with its exact geometric normal. Drops
-    /// degenerate triangles and exact duplicates (same vertices, same
-    /// winding — the coplanar shared-face case in intersect/union).
-    fn push(&mut self, tri: &Tri) {
-        if tri.area2() <= MIN_AREA2 {
-            return;
+    fn finish(&self, tris: Vec<Tri>, colored: bool) -> Mesh {
+        let mut out = Mesh::new();
+        if tris.is_empty() {
+            return out;
         }
-        let n64 = tri.normal();
-        if len(n64) < 0.5 {
-            return;
+        let points: Vec<_> = tris
+            .iter()
+            .flat_map(|t| {
+                t.p.map(|p| {
+                    (self.origin + self.span * DVec3::from_array(p))
+                        .as_vec3()
+                        .as_dvec3()
+                })
+            })
+            .collect();
+        let lo = points.iter().copied().fold(points[0], DVec3::min);
+        let hi = points.iter().copied().fold(points[0], DVec3::max);
+        let span = (hi - lo).max_element();
+        if span == 0. {
+            return out;
         }
-        let n = v3_to_f32(n64);
-        let mut idx = [0u32; 3];
-        for (i, &p) in tri.p.iter().enumerate() {
-            idx[i] = self.vertex(p, n, planar_uv(p, n), tri.c[i]);
+        let mut ids = crate::surface::weld(&points, lo, span * 5e-7);
+        // Near an edge contact, two distinct slivers can round to
+        // exactly the same geometric triangle with opposite winding.
+        // Cancel that internal sheet before creating any shading splits.
+        let mut oriented = HashMap::new();
+        for i in 0..tris.len() {
+            let mut key = ids.as_chunks::<3>().0[i];
+            if key[1] < key[0] && key[1] < key[2] {
+                key.rotate_left(1);
+            } else if key[2] < key[0] && key[2] < key[1] {
+                key.rotate_right(1);
+            }
+            let [a, b, c] = key;
+            if let Some(j) = oriented.remove(&[a, c, b]) {
+                ids[3 * j..3 * j + 3].fill(a);
+                ids[3 * i..3 * i + 3].fill(a);
+            } else {
+                oriented.insert(key, i);
+            }
         }
-        if idx[0] == idx[1] || idx[1] == idx[2] || idx[2] == idx[0] {
-            return; // welding collapsed the triangle
+        collapse::tiny_corners(&mut ids, &points, span);
+        let mut vertices = HashMap::<usize, Vec<u32>>::new();
+        for (i, t) in tris.iter().enumerate() {
+            let keys = [ids[3 * i], ids[3 * i + 1], ids[3 * i + 2]];
+            let [a, b, c] = keys.map(|k| points[k]);
+            let cross = (b - a).cross(c - a);
+            if cross.length() == 0. {
+                continue;
+            }
+            let normal = cross.normalize().as_vec3().to_array();
+            let mut indices = [0; 3];
+            for (k, key) in keys.into_iter().enumerate() {
+                let p = points[key].to_array();
+                let uv = planar_uv(p, normal);
+                let candidates = vertices.entry(key).or_default();
+                if let Some(&idx) = candidates.iter().find(|&&v| {
+                    let j = v as usize;
+                    out.normals[j] == normal
+                        && out.uvs[j] == uv
+                        && (!colored || color_close(out.colors[j], t.c[k]))
+                }) {
+                    indices[k] = idx;
+                } else {
+                    let idx = if colored {
+                        out.push_vert_c(v3_to_f32(p), normal, uv, t.c[k])
+                    } else {
+                        out.push_vert(v3_to_f32(p), normal, uv)
+                    };
+                    candidates.push(idx);
+                    indices[k] = idx;
+                }
+            }
+            out.indices.extend(indices);
         }
-        // Canonical rotation: the lexicographically smallest rotation of
-        // (a, b, c). Same winding + same vertices => same key.
-        let rots = [
-            (idx[0], idx[1], idx[2]),
-            (idx[1], idx[2], idx[0]),
-            (idx[2], idx[0], idx[1]),
-        ];
-        let key = *rots.iter().min().unwrap();
-        if !self.seen_tris.insert(key) {
-            return; // exact duplicate triangle
-        }
-        self.mesh.push_tri_idx(idx[0], idx[1], idx[2]);
-    }
-
-    fn finish(self) -> Mesh {
-        self.mesh
+        out
     }
 }
 
@@ -1088,8 +1035,8 @@ enum Op {
 }
 
 fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Mesh {
-    let tris_a = mesh_tris(a);
-    let tris_b = mesh_tris(b);
+    let mut tris_a = mesh_tris(a);
+    let mut tris_b = mesh_tris(b);
 
     // Empty-input rules.
     match op {
@@ -1117,34 +1064,71 @@ fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Mesh {
     }
 
     // Bounding-box fast path: disjoint solids.
-    if let (Some(bba), Some(bbb)) = (tris_bbox(&tris_a), tris_bbox(&tris_b)) {
-        if bboxes_disjoint(bba, bbb) {
-            return match op {
-                Op::Cut => a.clone(),
-                Op::Intersect => Mesh::new(),
-                Op::Union => {
-                    let mut m = a.clone();
-                    m.append(b);
-                    m
-                }
-            };
-        }
+    // Both triangle sets are nonempty after the identity rules above.
+    let ba = tris_bbox(&tris_a).unwrap();
+    let bb = tris_bbox(&tris_b).unwrap();
+    if bboxes_disjoint(ba, bb) {
+        return match op {
+            Op::Cut => a.clone(),
+            Op::Intersect => Mesh::new(),
+            Op::Union => {
+                let mut m = a.clone();
+                m.append(b);
+                m
+            }
+        };
     }
 
-    let bbox_a = tris_bbox(&tris_a);
-    let bbox_b = tris_bbox(&tris_b);
+    let lo = DVec3::from_array(ba.0).min(DVec3::from_array(bb.0));
+    let hi = DVec3::from_array(ba.1).max(DVec3::from_array(bb.1));
+    let frame = Frame {
+        origin: (lo + hi) * 0.5,
+        span: (hi - lo).max_element(),
+    };
+    frame.prepare(&mut tris_a, ba);
+    frame.prepare(&mut tris_b, bb);
+    // Bound the grid path as well: a long chain of aligned cutters
+    // should not generate the Cartesian product of all earlier planes.
+    let mut planes = HashSet::new();
+    let rectilinear = tris_a.len() + tris_b.len() <= 512
+        && tris_a.iter().chain(&tris_b).all(|t| {
+            let Some(k) = (0..3).find(|&k| t.p[0][k] == t.p[1][k] && t.p[1][k] == t.p[2][k]) else {
+                return false;
+            };
+            planes.insert((k, t.p[0][k].to_bits()));
+            planes.len() <= 32
+        });
+    let pieces = if rectilinear {
+        grid(&tris_a, &tris_b, op)
+    } else {
+        arrangement::split(&tris_a, &tris_b, op)
+    };
+    frame.finish(pieces, !a.colors.is_empty() || !b.colors.is_empty())
+}
 
+// For a coplanar region keep only A. A shared face with opposite
+// normals is exterior to A-B and interior to the union.
+fn keep(op: Op, from_a: bool, inside: bool, coplanar: Option<bool>) -> bool {
+    if let Some(same_direction) = coplanar {
+        return from_a && (same_direction != (op == Op::Cut));
+    }
+    match op {
+        Op::Cut => from_a != inside,
+        Op::Union => !inside,
+        Op::Intersect => inside,
+    }
+}
+
+fn grid(tris_a: &[Tri], tris_b: &[Tri], op: Op) -> Vec<Tri> {
     // Merge coplanar triangles into polygons, then split each side by
     // the UNION of both meshes' planes. The union matters: a fragment's
     // extent along a shared edge can be bounded by a plane of its OWN
     // mesh (e.g. in a chained cut, the door-top plane z=2.2 bounds the
     // window jamb's edge, while the wall face would only ever see the
     // window cutter's planes). Splitting both sides by every plane
-    // makes every shared-edge endpoint a triple-plane intersection
-    // computed the same way on both sides, which is what keeps chained
-    // booleans watertight.
-    let polys_a = merge_polys(&tris_a);
-    let polys_b = merge_polys(&tris_b);
+    // keeps the same grid subdivisions on both incident faces.
+    let polys_a = merge_polys(tris_a);
+    let polys_b = merge_polys(tris_b);
     let planes = {
         let mut seen: HashSet<(i64, i64, i64, i64)> = HashSet::new();
         let mut all = Vec::new();
@@ -1158,96 +1142,50 @@ fn boolean(a: &Mesh, b: &Mesh, op: Op) -> Mesh {
     let frags_a = split_all(&polys_a, &planes);
     let frags_b = split_all(&polys_b, &planes);
 
-    // Per-vertex colours are preserved when either input carries them
-    // (white where an input had none — same convention as Mesh::append).
-    let has_colors = !a.colors.is_empty() || !b.colors.is_empty();
-    let mut out = Builder::new(has_colors);
-
-    // Fragments of a: probe just INSIDE a (centroid - n*eps), test vs b.
-    // Each fragment is triangulated first so the probe point is a real
-    // interior point of the fragment (safe for concave fragments).
-    for frag in &frags_a {
-        for f in triangulate_poly(frag) {
-            let n = f.normal();
-            if len(n) < 0.5 {
-                continue;
-            }
-            let probe = add(f.centroid(), scale(n, -PROBE_EPS));
-            let inside_b = point_inside(&tris_b, bbox_b, probe);
-            let keep = match op {
-                Op::Cut => !inside_b,
-                Op::Intersect => inside_b,
-                // Union needs a second probe just OUTSIDE a: a fragment
-                // lying in b's surface plane with b on the outside is an
-                // interior face of the union, not its boundary (the
-                // coplanar shared-patch case). The inside probe alone
-                // cannot tell it apart from a genuine boundary face.
-                Op::Union => {
-                    if inside_b {
-                        false
-                    } else {
-                        let probe_out = add(f.centroid(), scale(n, PROBE_EPS));
-                        !point_inside(&tris_b, bbox_b, probe_out)
-                    }
+    let mut out = Vec::new();
+    for (frags, other, from_a) in [(&frags_a, tris_b, true), (&frags_b, tris_a, false)] {
+        let bbox = tris_bbox(other);
+        for t in frags.iter().flat_map(triangulate_poly) {
+            let p = t.centroid();
+            let n = t.normal();
+            // A centroid can sit on a triangulation diagonal. Determine
+            // boundary ownership directly, without probing across a wall.
+            let same = other.iter().find_map(|face| {
+                let m = face.normal();
+                if dot(m, sub(p, face.p[0])).abs() > PLANE_EPS || dot(n, m).abs() < 0.5 {
+                    return None;
                 }
-            };
-            if keep {
-                out.push(&f);
+                (0..3)
+                    .all(|k| {
+                        let a = face.p[k];
+                        let edge = sub(face.p[(k + 1) % 3], a);
+                        dot(cross(edge, sub(p, a)), m) >= -PLANE_EPS * len(edge)
+                    })
+                    .then_some(dot(n, m) > 0.)
+            });
+            if keep(
+                op,
+                from_a,
+                same.is_none() && point_inside(other, bbox, p),
+                same,
+            ) {
+                out.push(if !from_a && op == Op::Cut {
+                    t.flipped()
+                } else {
+                    t
+                });
             }
         }
     }
-
-    // Fragments of b. Cut probes just OUTSIDE b (the exposed cutter face
-    // is the side of b's surface that faces away from b's interior, and
-    // it belongs to a-b only where that outside is inside a). Intersect
-    // and union probe just INSIDE b.
-    for frag in &frags_b {
-        for g in triangulate_poly(frag) {
-            let n = g.normal();
-            if len(n) < 0.5 {
-                continue;
-            }
-            let keep = match op {
-                Op::Cut => {
-                    // Probe just OUTSIDE b (see the comment above).
-                    let probe = add(g.centroid(), scale(n, PROBE_EPS));
-                    point_inside(&tris_a, bbox_a, probe)
-                }
-                Op::Intersect => {
-                    let probe = add(g.centroid(), scale(n, -PROBE_EPS));
-                    point_inside(&tris_a, bbox_a, probe)
-                }
-                Op::Union => {
-                    // Two probes (see the a-side comment): a fragment of
-                    // b lying in a's surface plane with a on the outside
-                    // is an interior face of the union.
-                    let probe_in = add(g.centroid(), scale(n, -PROBE_EPS));
-                    if point_inside(&tris_a, bbox_a, probe_in) {
-                        false
-                    } else {
-                        let probe_out = add(g.centroid(), scale(n, PROBE_EPS));
-                        !point_inside(&tris_a, bbox_a, probe_out)
-                    }
-                }
-            };
-            if keep {
-                match op {
-                    Op::Cut => out.push(&g.flipped()),
-                    _ => out.push(&g),
-                }
-            }
-        }
-    }
-
-    out.finish()
+    out
 }
 
 /// `a` minus `b`: the part of solid `a` outside solid `b`, closed by
 /// the faces of `b` that lie inside `a` (with flipped winding).
 ///
 /// Both inputs must be closed, watertight, outward-facing meshes.
-/// Returns an empty mesh when `b` fully contains `a`, and a clone of
-/// `a` when the two do not overlap at all.
+/// Returns an empty mesh when `b` fully contains `a`. A tangent cut can
+/// leave non-manifold contact between remnants.
 pub fn cut(a: &Mesh, b: &Mesh) -> Mesh {
     boolean(a, b, Op::Cut)
 }
@@ -1263,9 +1201,8 @@ pub fn intersect(a: &Mesh, b: &Mesh) -> Mesh {
 /// `a` ∪ `b`: the combined volume of both solids.
 ///
 /// Both inputs must be closed, watertight, outward-facing meshes.
-/// Solids sharing a coplanar face region are handled: the shared
-/// patch triangulates identically on both sides and interior faces
-/// are dropped by the two-probe classification (see module docs).
+/// Point or edge-only contacts are non-manifold. Validate the result
+/// before treating a touching union as a solid.
 pub fn union(a: &Mesh, b: &Mesh) -> Mesh {
     boolean(a, b, Op::Union)
 }
@@ -1288,8 +1225,7 @@ mod tests {
 
     /// The canonical triangulation: the same polygon rotated or
     /// reversed must triangulate along the same diagonals. This is what
-    /// makes the two sides of a coplanar shared patch agree, so the
-    /// output dedup removes the coincident duplicate.
+    /// keeps the grid deterministic when a face is cyclically reordered.
     #[test]
     fn triangulation_rotation_and_winding_invariant() {
         // Concave comb-ish decagon.

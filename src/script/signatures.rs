@@ -1,0 +1,216 @@
+//! Positional slots have names for diagnostics. Only bevel, tube and arc
+//! allow those slots to be bound by keyword as well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Rule {
+    Scalar,
+    Number,
+    Positive,
+    Nonnegative,
+    Segs,
+    Count,
+    Smooth,
+    Segments,
+    Seed,
+    Axis,
+    Text,
+    String,
+    Texture,
+    Boolean,
+    Mesh,
+    Vec2,
+    Vec3,
+    UniformOrVec3,
+    Profile,
+    Holes,
+    Points,
+    Numbers,
+    Positions,
+    Palette,
+    Circles,
+    Rectangles,
+    Edges,
+}
+use Rule::*;
+type Params = &'static [(&'static str, Rule)];
+pub(super) struct Signature {
+    pub required: usize,
+    pub positional: Params,
+    pub keywords: Params,
+}
+pub(super) const PRIMITIVES: &[&str] = &[
+    "box",
+    "cyl",
+    "cone",
+    "card",
+    "sphere",
+    "extrude2d",
+    "revolve",
+    "text",
+    "tube",
+    "arc",
+];
+pub(super) const STAGES: &[&str] = &[
+    "move",
+    "rot",
+    "scale",
+    "mirror",
+    "mat",
+    "bevel",
+    "add",
+    "cut",
+    "intersect",
+    "union",
+    "array",
+    "radial",
+    "jitter",
+    "scatter",
+    "scatter3d",
+];
+pub(super) const PLACEMENT: Params = &[("at", Vec3), ("z0", Number)];
+pub(super) fn signature(op: &str) -> Option<Signature> {
+    let (required, positional, keywords): (usize, Params, Params) = match op {
+        "box" => (3, &[("sx", Number), ("sy", Number), ("sz", Number)], &[]),
+        "card" => (0, &[("w", Number), ("h", Number)], &[]),
+        "cyl" => (
+            2,
+            &[("radius", Number), ("height", Number)],
+            &[("segs", Segs), ("axis", Axis)],
+        ),
+        "cone" => (
+            3,
+            &[("r0", Number), ("r1", Number), ("height", Number)],
+            &[("segs", Segs), ("axis", Axis)],
+        ),
+        "sphere" => (1, &[("radius", Number)], &[("segs", Segs)]),
+        "extrude2d" => (
+            3,
+            &[("profile", Profile), ("bottom", Number), ("top", Number)],
+            &[("holes", Holes)],
+        ),
+        "revolve" => (1, &[("profile", Profile)], &[("segs", Segs)]),
+        "tube" => (
+            1,
+            &[("points", Points), ("r", Number)],
+            &[
+                ("r0", Number),
+                ("r1", Number),
+                ("radii", Numbers),
+                ("smooth", Smooth),
+                ("segs", Segs),
+            ],
+        ),
+        "arc" => (
+            2,
+            &[("radius", Number), ("tube_r", Number)],
+            &[
+                ("center", Vec3),
+                ("segs", Segs),
+                ("a0", Number),
+                ("a1", Number),
+            ],
+        ),
+        "text" => (
+            1,
+            &[("text", Text)],
+            &[("size", Positive), ("depth", Positive)],
+        ),
+        "move" | "rot" | "scale" => (3, &[("x", Number), ("y", Number), ("z", Number)], &[]),
+        "mirror" => (0, &[("axis", Axis)], &[]),
+        "add" | "cut" | "intersect" | "union" => (1, &[("mesh", Mesh)], &[("at", Positions)]),
+        "bevel" => (
+            2,
+            &[
+                ("edges", Edges),
+                ("width", Positive),
+                ("segments", Segments),
+            ],
+            &[],
+        ),
+        "mat" => (
+            0,
+            &[("name", String)],
+            &[
+                ("color", Vec3),
+                ("metallic", Number),
+                ("roughness", Number),
+                ("texture", Texture),
+                ("texture_scale", Positive),
+                ("seed", Seed),
+                ("texture_seed", Seed),
+                ("emissive", Vec3),
+            ],
+        ),
+        "array" => (
+            1,
+            &[("n", Count)],
+            &[
+                ("step", Vec3),
+                ("colors", Palette),
+                ("seed", Number),
+                ("jitter_pos", Number),
+                ("jitter_rot", Number),
+                ("jitter_scale", Vec2),
+            ],
+        ),
+        "radial" => (
+            1,
+            &[("n", Count)],
+            &[
+                ("axis", Axis),
+                ("start", Number),
+                ("radius", Nonnegative),
+                ("face_out", Boolean),
+                ("center", Vec3),
+                ("colors", Palette),
+            ],
+        ),
+        "jitter" => (
+            0,
+            &[],
+            &[
+                ("seed", Number),
+                ("pos", Number),
+                ("rot", Number),
+                ("scale", Vec2),
+            ],
+        ),
+        "scatter" => (
+            1,
+            &[("n", Count)],
+            &[
+                ("seed", Number),
+                ("min_dist", Number),
+                ("scale", Vec2),
+                ("rot_y", Number),
+                ("tilt", Number),
+                ("instances", Boolean),
+                ("area", Vec2),
+                ("radius", Positive),
+                ("exclude", Circles),
+                ("exclude_rect", Rectangles),
+                ("colors", Palette),
+            ],
+        ),
+        "scatter3d" => (
+            1,
+            &[("n", Count)],
+            &[
+                ("seed", Number),
+                ("center", Vec3),
+                ("centers", Points),
+                ("radii", Vec3),
+                ("scale", Vec2),
+                ("shell", Vec2),
+                ("instances", Boolean),
+            ],
+        ),
+        "atan2" => (2, &[("y", Scalar), ("x", Scalar)], &[]),
+        name if super::MATH_CALLS.contains(&name) => (1, &[("argument", Scalar)], &[]),
+        _ => return None,
+    };
+    Some(Signature {
+        required,
+        positional,
+        keywords,
+    })
+}

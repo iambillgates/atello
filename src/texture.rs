@@ -1,24 +1,11 @@
-//! Procedural textures for Atello materials.
-//!
-//! Three built-in kinds — `plaster`, `concrete`, `wood` — generated
-//! purely in Rust from deterministic value noise (no external assets,
-//! no downloaded images). Each kind produces two 256x256 PNGs:
-//!
-//! * a base-colour image (near-white grayscale variation, so the
-//!   material's `baseColorFactor` tint still dominates), exported as
-//!   the material's glTF `baseColorTexture`;
-//! * a normal map derived from the same heightfield, exported as the
-//!   material's glTF `normalTexture`, so the grain also catches light
-//!   at macro distance.
-//!
-//! The noise lattice wraps (all grids divide the image size), so every
-//! texture tiles seamlessly — mesh UVs are in metres (planar UVs from
-//! the dominant normal axis), so one tile covers one metre of surface.
-//! Generation is a pure function of the kind: same kind, same bytes,
-//! every run.
+//! Procedural tiles shared by the software renderer and GLB exporter.
+//! Seed zero retains the original images for all legacy materials.
+//! Pattern colour, normal and packed material channels use one surface
+//! sample per texel. Only base colour is sRGB.
 
-/// Texture image size (square, px). All noise grids divide this, which
-/// is what makes the textures tile seamlessly.
+mod pattern;
+
+/// Texture image size (square, px). Each noise lattice wraps at its own period.
 pub const TEXTURE_SIZE: usize = 256;
 
 /// A built-in procedural texture kind, named in scripts as
@@ -28,6 +15,17 @@ pub enum TextureKind {
     Plaster,
     Concrete,
     Wood,
+    Bark,
+    Leaf,
+    Sakura,
+    Needle,
+    Grass,
+    Ground,
+    Brick,
+    RoofTile,
+    Stone,
+    MetalPlate,
+    Fabric,
 }
 
 impl TextureKind {
@@ -38,6 +36,17 @@ impl TextureKind {
             "plaster" => Some(TextureKind::Plaster),
             "concrete" => Some(TextureKind::Concrete),
             "wood" => Some(TextureKind::Wood),
+            "bark" => Some(TextureKind::Bark),
+            "leaf" => Some(TextureKind::Leaf),
+            "sakura" => Some(TextureKind::Sakura),
+            "needle" => Some(TextureKind::Needle),
+            "grass" => Some(TextureKind::Grass),
+            "ground" => Some(TextureKind::Ground),
+            "brick" => Some(TextureKind::Brick),
+            "roof_tile" => Some(TextureKind::RoofTile),
+            "stone" => Some(TextureKind::Stone),
+            "metal_plate" => Some(TextureKind::MetalPlate),
+            "fabric" => Some(TextureKind::Fabric),
             _ => None,
         }
     }
@@ -48,7 +57,32 @@ impl TextureKind {
             TextureKind::Plaster => "plaster",
             TextureKind::Concrete => "concrete",
             TextureKind::Wood => "wood",
+            TextureKind::Bark => "bark",
+            TextureKind::Leaf => "leaf",
+            TextureKind::Sakura => "sakura",
+            TextureKind::Needle => "needle",
+            TextureKind::Grass => "grass",
+            TextureKind::Ground => "ground",
+            TextureKind::Brick => "brick",
+            TextureKind::RoofTile => "roof_tile",
+            TextureKind::Stone => "stone",
+            TextureKind::MetalPlate => "metal_plate",
+            TextureKind::Fabric => "fabric",
         }
+    }
+
+    /// Alpha-masked card textures (leaf-cluster cards etc.): exported
+    /// with glTF alphaMode=MASK + doubleSided.
+    pub fn is_alpha(self) -> bool {
+        matches!(self, TextureKind::Leaf | TextureKind::Sakura
+            | TextureKind::Needle | TextureKind::Grass)
+    }
+
+    fn is_pattern(self) -> bool {
+        matches!(
+            self,
+            Self::Brick | Self::RoofTile | Self::Stone | Self::MetalPlate | Self::Fabric
+        )
     }
 
     /// Per-kind normal-map strength (scales the heightfield gradient
@@ -58,6 +92,14 @@ impl TextureKind {
             TextureKind::Plaster => 2.0,
             TextureKind::Concrete => 3.0,
             TextureKind::Wood => 1.5,
+            TextureKind::Bark => 4.0,
+            TextureKind::Ground => 2.5,
+            TextureKind::Brick => 1.65,
+            TextureKind::RoofTile => 1.9,
+            TextureKind::Stone => 1.85,
+            TextureKind::MetalPlate => 1.65,
+            TextureKind::Fabric => 1.1,
+            _ => 0.8,
         }
     }
 }
@@ -113,7 +155,7 @@ fn fbm(u: f32, v: f32, base_grid: i32, octaves: u32, seed: u32) -> f32 {
     let mut norm = 0.0f32;
     let mut grid = base_grid;
     for o in 0..octaves {
-        sum += amp * value_noise(u * grid as f32, v * grid as f32, grid, seed + o * 101);
+        sum += amp * value_noise(u * grid as f32, v * grid as f32, grid, seed.wrapping_add(o * 101));
         norm += amp;
         amp *= 0.5;
         grid *= 2;
@@ -145,7 +187,7 @@ fn fbm_aniso(u: f32, v: f32, grid_u: i32, grid_v: i32, octaves: u32, seed: u32) 
         let y0 = y0.rem_euclid(gv);
         let fx = smooth(x - x.floor());
         let fy = smooth(y - y.floor());
-        let s = seed + o * 101;
+        let s = seed.wrapping_add(o * 101);
         let a = hash2(x0, y0, s) + (hash2(x1, y0, s) - hash2(x0, y0, s)) * fx;
         let b = hash2(x0, y1, s) + (hash2(x1, y1, s) - hash2(x0, y1, s)) * fx;
         sum += amp * (a + (b - a) * fy);
@@ -164,20 +206,20 @@ fn fbm_aniso(u: f32, v: f32, grid_u: i32, grid_v: i32, octaves: u32, seed: u32) 
 /// Smooth height in [0, 1] for one tile position. The same field drives
 /// both the colour image and the normal map, so bumps line up with the
 /// visible variation.
-fn height(kind: TextureKind, u: f32, v: f32) -> f32 {
+fn legacy_height(kind: TextureKind, u: f32, v: f32, seed: u32) -> f32 {
     match kind {
         TextureKind::Plaster => {
             // Broad soft mottling + fine grain.
-            let blotch = fbm(u, v, 8, 3, 11);
-            let grain = fbm(u, v, 48, 2, 23);
+            let blotch = fbm(u, v, 8, 3, 11 ^ seed);
+            let grain = fbm(u, v, 48, 2, 23 ^ seed);
             0.62 * blotch + 0.38 * grain
         }
         TextureKind::Concrete => {
             // Large blotches + fine grain + faint vertical drip streaks
             // (features stretched along V: slow variation in V).
-            let blotch = fbm(u, v, 4, 3, 31);
-            let grain = fbm(u, v, 64, 2, 47);
-            let streak = fbm_aniso(u, v, 48, 3, 2, 59);
+            let blotch = fbm(u, v, 4, 3, 31 ^ seed);
+            let grain = fbm(u, v, 64, 2, 47 ^ seed);
+            let streak = fbm_aniso(u, v, 48, 3, 2, 59 ^ seed);
             0.55 * blotch + 0.30 * grain + 0.15 * streak
         }
         TextureKind::Wood => {
@@ -186,34 +228,47 @@ fn height(kind: TextureKind, u: f32, v: f32) -> f32 {
             // narrow (a low power keeps the dark line thin with a soft
             // edge) and low-weight, so the grain stays subtle rather
             // than reading as regular ripples.
-            let warp = fbm(u, v, 4, 2, 71);
-            let grain = fbm_aniso(u, v, 6, 48, 2, 83);
+            let warp = fbm(u, v, 4, 2, 71 ^ seed);
+            let grain = fbm_aniso(u, v, 6, 48, 2, 83 ^ seed);
             let band = (v * 26.0 + 3.0 * warp).fract();
             let s = (band * std::f32::consts::PI).sin().abs();
             let thin = s.powf(0.35);
             0.78 * grain + 0.22 * thin
         }
+        TextureKind::Bark => {
+            // Vertical fissure ridges: fast variation around the trunk
+            // (U), slow along it (V), warped so ridges wander.
+            let warp = fbm(u, v, 4, 2, 131 ^ seed);
+            let ridge = fbm_aniso(u, v, 42, 3, 3, 137 ^ seed);
+            let crack = ((u * 13.0 + 2.5 * warp).fract() - 0.5).abs() * 2.0;
+            0.68 * ridge + 0.32 * crack.powf(0.6)
+        }
+        TextureKind::Ground => {
+            0.6 * fbm(u, v, 6, 3, 149 ^ seed) + 0.4 * fbm(u, v, 48, 2, 151 ^ seed)
+        }
+        _ => 0.5 + 0.5 * fbm(u, v, 16, 2, 157 ^ seed),
     }
 }
 
-/// Base-colour brightness in [0, 1] for one pixel. Grayscale: the
+/// Legacy base-colour brightness in [0, 1] for one pixel. Grayscale: the
 /// material's `baseColorFactor` supplies the tint. Per-pixel grain and
 /// speckles live here only (not in the heightfield, so the normal map
 /// stays smooth).
-fn color_brightness(kind: TextureKind, px: usize, py: usize, size: usize) -> f32 {
+fn color_brightness(kind: TextureKind, px: usize, py: usize, size: usize, seed: u32) -> f32 {
     let u = px as f32 / size as f32;
     let v = py as f32 / size as f32;
-    let h = height(kind, u, v);
+    let h = legacy_height(kind, u, v, seed);
     // Fine per-pixel grain (deterministic hash, +-2%).
-    let grain = (hash2(px as i32, py as i32, 911) - 0.5) * 0.04;
+    let grain = (hash2(px as i32, py as i32, 911 ^ seed) - 0.5) * 0.04;
     let mut b = match kind {
         TextureKind::Plaster => 0.84 + 0.16 * h,
         TextureKind::Concrete => 0.72 + 0.28 * h,
         TextureKind::Wood => 0.74 + 0.26 * h,
+        _ => 0.7 + 0.3 * h,
     } + grain;
     if kind == TextureKind::Concrete {
         // Sparse dark speckles (aggregate pits) and rare light flecks.
-        let s = hash2(px as i32, py as i32, 733);
+        let s = hash2(px as i32, py as i32, 733 ^ seed);
         if s > 0.996 {
             b *= 0.78;
         } else if s < 0.004 {
@@ -227,13 +282,21 @@ fn color_brightness(kind: TextureKind, px: usize, py: usize, size: usize) -> f32
 // Image generation + PNG encoding
 // ---------------------------------------------------------------------------
 
-/// RGB8 base-colour image for a kind (row-major, `TEXTURE_SIZE` square).
+/// Seed-zero RGB8 image (row-major, `TEXTURE_SIZE` square).
+/// For cards, bark and ground use [color_rgba] to get their actual colours.
 pub fn color_image(kind: TextureKind) -> Vec<u8> {
+    if kind.is_pattern() {
+        return rgb(&generate(kind, 0).rgba);
+    }
+    legacy_rgb(kind, 0)
+}
+
+fn legacy_rgb(kind: TextureKind, seed: u32) -> Vec<u8> {
     let size = TEXTURE_SIZE;
     let mut out = Vec::with_capacity(size * size * 3);
     for py in 0..size {
         for px in 0..size {
-            let b = (color_brightness(kind, px, py, size) * 255.0).round() as u8;
+            let b = (color_brightness(kind, px, py, size, seed) * 255.0).round() as u8;
             out.push(b);
             out.push(b);
             out.push(b);
@@ -245,16 +308,29 @@ pub fn color_image(kind: TextureKind) -> Vec<u8> {
 /// RGB8 normal map for a kind, from the heightfield gradient
 /// (OpenGL convention: +Y up). Row-major, `TEXTURE_SIZE` square.
 pub fn normal_image(kind: TextureKind) -> Vec<u8> {
-    let size = TEXTURE_SIZE;
-    let s = size as f32;
-    let strength = kind.normal_strength();
-    // Sample the heightfield on a grid once, with wrap, then difference.
-    let mut h = vec![0.0f32; size * size];
-    for py in 0..size {
-        for px in 0..size {
-            h[py * size + px] = height(kind, px as f32 / s, py as f32 / s);
-        }
+    if kind.is_pattern() {
+        return generate(kind, 0).normal;
     }
+    normal_from_heights(kind, &legacy_heights(kind, 0))
+}
+
+fn legacy_heights(kind: TextureKind, seed: u32) -> Vec<f32> {
+    let s = TEXTURE_SIZE as f32;
+    (0..TEXTURE_SIZE * TEXTURE_SIZE)
+        .map(|i| {
+            legacy_height(
+                kind,
+                (i % TEXTURE_SIZE) as f32 / s,
+                (i / TEXTURE_SIZE) as f32 / s,
+                seed,
+            )
+        })
+        .collect()
+}
+
+fn normal_from_heights(kind: TextureKind, h: &[f32]) -> Vec<u8> {
+    let size = TEXTURE_SIZE;
+    let strength = kind.normal_strength();
     let at = |px: usize, py: usize| -> f32 { h[(py % size) * size + (px % size)] };
     let mut out = Vec::with_capacity(size * size * 3);
     for py in 0..size {
@@ -291,10 +367,275 @@ pub fn encode_png_rgb(rgb: &[u8], width: u32, height: u32) -> Result<Vec<u8>, St
     Ok(out)
 }
 
+// ---- Round-4 experiment: RGBA card/bark textures (procedural) ----
+fn set_px(buf: &mut [u8], x: i32, y: i32, c: [u8; 4]) {
+    let s = TEXTURE_SIZE as i32;
+    if x < 0 || y < 0 || x >= s || y >= s { return; }
+    let i = ((y * s + x) * 4) as usize;
+    buf[i..i + 4].copy_from_slice(&c);
+}
+fn ellipse(buf: &mut [u8], cx: f32, cy: f32, rx: f32, ry: f32, ang: f32, c: [u8; 4]) {
+    let (ca, sa) = (ang.cos(), ang.sin());
+    let ext = rx.max(ry) + 1.0;
+    for y in (cy - ext) as i32..=(cy + ext) as i32 {
+        for x in (cx - ext) as i32..=(cx + ext) as i32 {
+            let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+            let lx = dx * ca + dy * sa;
+            let ly = -dx * sa + dy * ca;
+            // pointed leaf tip: taper width toward +x end
+            let taper = 1.0 - 0.55 * (lx / rx).clamp(0.0, 1.0);
+            if (lx / rx).powi(2) + (ly / (ry * taper.max(0.2))).powi(2) <= 1.0 {
+                set_px(buf, x, y, c);
+            }
+        }
+    }
+}
+fn line(buf: &mut [u8], x0: f32, y0: f32, x1: f32, y1: f32, w: f32, c: [u8; 4]) {
+    let steps = ((x1 - x0).hypot(y1 - y0) * 2.0).ceil() as i32 + 1;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let (x, y) = (x0 + (x1 - x0) * t, y0 + (y1 - y0) * t);
+        let r = (w * (1.0 - 0.6 * t)).max(0.6);
+        for yy in (y - r) as i32..=(y + r) as i32 {
+            for xx in (x - r) as i32..=(x + r) as i32 {
+                if (xx as f32 - x).hypot(yy as f32 - y) <= r { set_px(buf, xx, yy, c); }
+            }
+        }
+    }
+}
+/// Seed-zero sRGB base colour plus alpha, in row-major RGBA8 order.
+pub fn color_rgba(kind: TextureKind) -> Vec<u8> {
+    if kind.is_pattern() {
+        return generate(kind, 0).rgba;
+    }
+    legacy_rgba(kind, 0)
+}
+
+fn legacy_rgba(kind: TextureKind, seed: u32) -> Vec<u8> {
+    let rnd = |i: i32, channel: i32| hash2(i, channel, 4242 ^ seed);
+    let size = TEXTURE_SIZE;
+    let mut buf = vec![0u8; size * size * 4];
+    match kind {
+        TextureKind::Bark | TextureKind::Ground => {
+            for py in 0..size { for px in 0..size {
+                let (u, v) = (px as f32 / size as f32, py as f32 / size as f32);
+                let h = legacy_height(kind, u, v, seed);
+                let grain = (hash2(px as i32, py as i32, 911 ^ seed) - 0.5) * 0.08;
+                let c = if kind == TextureKind::Bark {
+                    let t = (h + grain).clamp(0.0, 1.0);
+                    // deep fissure brown -> grey-brown ridge -> moss tint
+                    let moss = fbm(u, v, 5, 2, 163 ^ seed);
+                    let mut r = 62.0 + 96.0 * t;
+                    let mut g = 48.0 + 76.0 * t;
+                    let b = 36.0 + 54.0 * t;
+                    if moss > 0.62 && t > 0.45 { g += 26.0; r -= 12.0; }
+                    [r as u8, g as u8, b as u8, 255]
+                } else {
+                    let t = (h + grain).clamp(0.0, 1.0);
+                    let dry = fbm(u, v, 4, 2, 167 ^ seed);
+                    [(52.0 + 58.0 * t + 30.0 * dry) as u8,
+                     (62.0 + 66.0 * t) as u8, (30.0 + 34.0 * t) as u8, 255]
+                };
+                set_px(&mut buf, px as i32, py as i32, c);
+            } }
+        }
+        TextureKind::Leaf => {
+            for i in 0..200 {
+                let cx = rnd(i, 1) * 256.0; let cy = rnd(i, 2) * 256.0;
+                let ang = rnd(i, 3) * std::f32::consts::TAU;
+                let len = 12.0 + rnd(i, 4) * 16.0;
+                let wid = len * (0.32 + rnd(i, 5) * 0.14);
+                let t = rnd(i, 6);
+                let c = [(48.0 + 52.0 * t) as u8, (92.0 + 74.0 * t) as u8,
+                         (40.0 + 34.0 * t) as u8, 255];
+                ellipse(&mut buf, cx, cy, len, wid, ang, c);
+                let (dx, dy) = (ang.cos(), ang.sin());
+                line(&mut buf, cx - dx * len * 0.85, cy - dy * len * 0.85,
+                     cx + dx * len * 0.95, cy + dy * len * 0.95, 1.1,
+                     [c[0] / 2, c[1] / 2 + 18, c[2] / 2, 255]);
+            }
+        }
+        TextureKind::Sakura => {
+            for i in 0..26 { // sparse young leaves behind blossoms
+                let cx = rnd(i, 11) * 256.0; let cy = rnd(i, 12) * 256.0;
+                ellipse(&mut buf, cx, cy, 15.0 + rnd(i, 13) * 10.0, 6.0,
+                        rnd(i, 14) * std::f32::consts::TAU, [86, 128, 62, 255]);
+            }
+            for i in 0..85 {
+                let cx = rnd(i, 21) * 256.0; let cy = rnd(i, 22) * 256.0;
+                let r = 7.0 + rnd(i, 23) * 8.0;
+                let t = rnd(i, 24);
+                let petal = [(238.0 + 17.0 * t) as u8, (150.0 + 62.0 * t) as u8,
+                             (178.0 + 52.0 * t) as u8, 255];
+                for k in 0..5 {
+                    let a = k as f32 * std::f32::consts::TAU / 5.0 + rnd(i, 25);
+                    ellipse(&mut buf, cx + a.cos() * r * 0.72, cy + a.sin() * r * 0.72,
+                            r * 0.78, r * 0.55, a, petal);
+                }
+                ellipse(&mut buf, cx, cy, r * 0.34, r * 0.34, 0.0, [252, 226, 196, 255]);
+                ellipse(&mut buf, cx, cy, r * 0.16, r * 0.16, 0.0, [214, 96, 128, 255]);
+            }
+            for i in 0..30 { // deep-pink buds
+                ellipse(&mut buf, rnd(i, 31) * 256.0, rnd(i, 32) * 256.0,
+                        4.5, 3.2, rnd(i, 33) * 3.0, [222, 104, 142, 255]);
+            }
+        }
+        TextureKind::Needle => {
+            for i in 0..34 {
+                let x0 = rnd(i, 41) * 256.0; let y0 = rnd(i, 42) * 256.0;
+                let ang = rnd(i, 43) * std::f32::consts::TAU;
+                let len = 62.0 + rnd(i, 44) * 58.0;
+                let (dx, dy) = (ang.cos(), ang.sin());
+                line(&mut buf, x0, y0, x0 + dx * len, y0 + dy * len, 2.2, [74, 52, 34, 255]);
+                for j in 0..26 {
+                    let t = j as f32 / 26.0;
+                    let (bx, by) = (x0 + dx * len * t, y0 + dy * len * t);
+                    for side in [-1.0f32, 1.0] {
+                        let na = ang + side * (0.65 + rnd(i * 31 + j, 45) * 0.35);
+                        let nl = (15.0 + rnd(i * 31 + j, 46) * 17.0) * (1.0 - 0.35 * t);
+                        let g = 74.0 + rnd(i * 31 + j, 47) * 62.0;
+                        line(&mut buf, bx, by, bx + na.cos() * nl, by + na.sin() * nl,
+                             1.5, [(g * 0.42) as u8, g as u8, (g * 0.55) as u8, 255]);
+                    }
+                }
+            }
+        }
+        TextureKind::Grass => {
+            // Dense, short, thin, near-vertical blades in tufts.
+            // (The old 150 tall, thick, heavily-leaning blades read as
+            // seaweed ribbons once stretched over a grass card.)
+            for tuft in 0..58 {
+                let tx = rnd(tuft, 51) * 256.0;
+                let tuft_h = 0.65 + rnd(tuft, 55) * 0.55;
+                for b in 0..11 {
+                    let i = tuft * 11 + b;
+                    let x0 = tx + (rnd(i, 56) - 0.5) * 22.0;
+                    // Short blades: most of the card stays open at the
+                    // top, heights vary so the silhouette is uneven.
+                    let h = (46.0 + rnd(i, 52).powi(2) * 105.0) * tuft_h;
+                    // Slight lean only, fanning out from the tuft centre.
+                    let lean = (x0 - tx) * 0.55 + (rnd(i, 53) - 0.5) * 13.0;
+                    let t = rnd(i, 54);
+                    // Dark base -> sunlit tip, drawn in 3 tapered
+                    // segments so blades narrow to a point.
+                    let base = [(30.0 + 30.0 * t) as u8, (66.0 + 44.0 * t) as u8,
+                                (24.0 + 20.0 * t) as u8, 255];
+                    let mid = [(46.0 + 42.0 * t) as u8, (98.0 + 58.0 * t) as u8,
+                               (32.0 + 24.0 * t) as u8, 255];
+                    let tip = [(78.0 + 56.0 * t) as u8, (138.0 + 66.0 * t) as u8,
+                               (44.0 + 28.0 * t) as u8, 255];
+                    let (x1, y1) = (x0 + lean * 0.3, 256.0 - h * 0.45);
+                    let (x2, y2) = (x0 + lean * 0.75, 256.0 - h * 0.8);
+                    line(&mut buf, x0, 256.0, x1, y1, 1.35, base);
+                    line(&mut buf, x1, y1, x2, y2, 1.0, mid);
+                    line(&mut buf, x2, y2, x0 + lean, 256.0 - h, 0.65, tip);
+                }
+            }
+        }
+        _ => {
+            let img = legacy_rgb(kind, seed);
+            for i in 0..size * size {
+                buf[i * 4] = img[i * 3]; buf[i * 4 + 1] = img[i * 3 + 1];
+                buf[i * 4 + 2] = img[i * 3 + 2]; buf[i * 4 + 3] = 255;
+            }
+        }
+    }
+    buf
+}
+pub fn encode_png_rgba(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(|e| format!("PNG header: {e}"))?;
+        writer.write_image_data(rgba).map_err(|e| format!("PNG write: {e}"))?;
+        writer.finish().map_err(|e| format!("PNG finish: {e}"))?;
+    }
+    Ok(out)
+}
+
+/// Row-major 256-square images for one (kind, seed). The packed RGB
+/// texture is linear data: R reserved, G roughness, B metallic. Channels
+/// multiply the corresponding scalar factors in the material.
+pub struct TextureMaps {
+    pub rgba: Vec<u8>,
+    pub normal: Vec<u8>,
+    pub metallic_roughness: Option<Vec<u8>>,
+}
+
+fn rgb(rgba: &[u8]) -> Vec<u8> {
+    rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+}
+
+pub(crate) fn encode_base_color(kind: TextureKind, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let n = TEXTURE_SIZE as u32;
+    if matches!(
+        kind,
+        TextureKind::Plaster | TextureKind::Concrete | TextureKind::Wood
+    ) {
+        encode_png_rgb(&rgb(rgba), n, n)
+    } else {
+        encode_png_rgba(rgba, n, n)
+    }
+}
+
+fn byte(f: f32) -> u8 {
+    (f.clamp(0., 1.) * 255.).round() as u8
+}
+
+/// Generate all images without baking in tint, scalar factors or UV scale.
+/// Legacy kinds keep the two-map layout at seed zero for compatibility.
+pub fn generate(kind: TextureKind, seed: u32) -> TextureMaps {
+    use TextureKind::*;
+    if !kind.is_pattern() {
+        let heights = legacy_heights(kind, seed);
+        let metallic_roughness = (seed != 0).then(|| {
+            let (base, variation) = match kind {
+                Plaster => (0.96, 0.22),
+                Concrete => (0.96, 0.36),
+                Wood => (0.93, 0.44),
+                Bark => (0.98, 0.33),
+                Ground => (0.98, 0.24),
+                _ => (0.95, 0.27), // cutout cards share the fine grain normal
+            };
+            heights
+                .iter()
+                .flat_map(|&h| [255, byte(base - variation * h), 255])
+                .collect()
+        });
+        return TextureMaps {
+            rgba: legacy_rgba(kind, seed),
+            normal: normal_from_heights(kind, &heights),
+            metallic_roughness,
+        };
+    }
+
+    let n = TEXTURE_SIZE;
+    let mut rgba = Vec::with_capacity(n * n * 4);
+    let mut heights = Vec::with_capacity(n * n);
+    let mut mr = Vec::with_capacity(n * n * 3);
+    for y in 0..n {
+        for x in 0..n {
+            let u = (x as f32 + 0.5) / n as f32;
+            let v = (y as f32 + 0.5) / n as f32;
+            let s = pattern::sample(kind, u, v, seed);
+            rgba.extend(s.rgb.to_array().map(|c| c.round() as u8));
+            rgba.push(255);
+            heights.push(s.height);
+            mr.extend([255, byte(s.roughness), byte(s.metal)]);
+        }
+    }
+    TextureMaps {
+        rgba,
+        normal: normal_from_heights(kind, &heights),
+        metallic_roughness: Some(mr),
+    }
+}
+
 /// PNG bytes of the base-colour image for a kind.
 pub fn color_png(kind: TextureKind) -> Result<Vec<u8>, String> {
-    let img = color_image(kind);
-    encode_png_rgb(&img, TEXTURE_SIZE as u32, TEXTURE_SIZE as u32)
+    encode_base_color(kind, &color_rgba(kind))
 }
 
 /// PNG bytes of the normal map for a kind.
@@ -347,17 +688,31 @@ mod tests {
         for kind in [TextureKind::Plaster, TextureKind::Concrete, TextureKind::Wood] {
             for t in [0.0f32, 0.13, 0.5, 0.77, 0.99] {
                 assert!(
-                    (height(kind, 0.0, t) - height(kind, 1.0, t)).abs() < 1e-5,
+                    (legacy_height(kind, 0.0, t, 0) - legacy_height(kind, 1.0, t, 0)).abs() < 1e-5,
                     "{:?} U seam at v={t}",
                     kind
                 );
                 assert!(
-                    (height(kind, t, 0.0) - height(kind, t, 1.0)).abs() < 1e-5,
+                    (legacy_height(kind, t, 0.0, 0) - legacy_height(kind, t, 1.0, 0)).abs() < 1e-5,
                     "{:?} V seam at u={t}",
                     kind
                 );
             }
         }
+    }
+
+    #[test]
+    fn alpha_card_textures_have_holes_and_coverage() {
+        for kind in [TextureKind::Leaf, TextureKind::Sakura,
+                     TextureKind::Needle, TextureKind::Grass] {
+            let img = color_rgba(kind);
+            let opaque = img.chunks(4).filter(|p| p[3] > 200).count();
+            let frac = opaque as f32 / (TEXTURE_SIZE * TEXTURE_SIZE) as f32;
+            assert!(frac > 0.18 && frac < 0.92, "{kind:?} coverage {frac}");
+            assert_eq!(img, color_rgba(kind), "{kind:?} deterministic");
+        }
+        let bark = color_rgba(TextureKind::Bark);
+        assert!(bark.chunks(4).all(|p| p[3] == 255));
     }
 
     #[test]

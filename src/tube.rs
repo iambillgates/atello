@@ -80,15 +80,24 @@ const CLOSE_EPS: f32 = 1e-6;
 /// `r <= 0`) yields an empty mesh; duplicate consecutive points are
 /// skipped.
 pub fn tube_mesh(points: &[[f32; 3]], r: f32, segs: usize) -> Mesh {
+    tube_mesh_radii(points, &[], r, r, segs)
+}
+
+/// Tapered tube (experiment): radius lerps r0->r1 along path length,
+/// or per-point `radii` when non-empty (len must match points; values
+/// <= 0 clamp to a near-point so branch tips can close).
+pub fn tube_mesh_radii(points: &[[f32; 3]], radii: &[f32], r0: f32, r1: f32, segs: usize) -> Mesh {
     let segs = segs.max(3);
     let mut m = Mesh::new();
+    let r = r0.max(r1);
     if !r.is_finite() || r <= 0.0 {
         return m;
     }
 
     // Deduplicate consecutive points.
     let mut pts: Vec<Vec3> = Vec::with_capacity(points.len());
-    for p in points {
+    let mut kept_radii: Vec<f32> = Vec::new();
+    for (idx, p) in points.iter().enumerate() {
         let v = Vec3::from_array(*p);
         if !v.is_finite() {
             return Mesh::new();
@@ -99,6 +108,9 @@ pub fn tube_mesh(points: &[[f32; 3]], r: f32, segs: usize) -> Mesh {
             }
         }
         pts.push(v);
+        if !radii.is_empty() {
+            kept_radii.push(radii.get(idx).copied().unwrap_or(r1).max(0.0001));
+        }
     }
     if pts.len() < 2 {
         return m;
@@ -108,6 +120,7 @@ pub fn tube_mesh(points: &[[f32; 3]], r: f32, segs: usize) -> Mesh {
     let closed = (pts[0] - pts[pts.len() - 1]).length() < CLOSE_EPS;
     if closed {
         pts.pop();
+        kept_radii.pop();
         if pts.len() < 2 {
             return Mesh::new();
         }
@@ -165,12 +178,14 @@ pub fn tube_mesh(points: &[[f32; 3]], r: f32, segs: usize) -> Mesh {
     // Cumulative path length for the v coordinate (0..1 along the tube).
     let total_len = path_length(&pts, closed);
     let mut v_of: Vec<f32> = Vec::with_capacity(n);
+    let mut len_of: Vec<f32> = Vec::with_capacity(n);
     let mut acc = 0.0f32;
     for i in 0..n {
         if i > 0 {
             acc += (pts[i] - pts[i - 1]).length();
         }
         v_of.push(if total_len > 0.0 { acc / total_len } else { 0.0 });
+        len_of.push(acc);
     }
 
     // Rings: segs+1 vertices each (last duplicates the first, for a clean
@@ -183,11 +198,28 @@ pub fn tube_mesh(points: &[[f32; 3]], r: f32, segs: usize) -> Mesh {
             let a = 2.0 * std::f32::consts::PI * (j as f32) / (segs as f32);
             let (ca, sa) = (a.cos(), a.sin());
             let dir = normals[i] * ca + binormals[i] * sa;
-            let p = pts[i] + dir * r;
+            let ri = if !kept_radii.is_empty() {
+                kept_radii[i.min(kept_radii.len() - 1)]
+            } else {
+                r0 + (r1 - r0) * v_of[i]
+            }
+            .max(0.0001);
+            // Taper slope dr/ds tilts the true surface normal back
+            // along the tangent: n = normalize(dir - tangent * dr/ds).
+            let drds = if total_len > 0.0 { (r1 - r0) / total_len } else { 0.0 };
+            let nrm = if kept_radii.is_empty() && drds != 0.0 {
+                (dir - tangents[i] * drds).normalize_or_zero()
+            } else {
+                dir.normalize_or_zero()
+            };
+            let p = pts[i] + dir * ri;
             ring.push(m.push_vert(
                 p.to_array(),
-                dir.normalize_or_zero().to_array(),
-                [(j as f32) / (segs as f32), v_of[i]],
+                nrm.to_array(),
+                // Metre UVs (round-4): bark texture tiles per metre
+                // around and along the tube instead of stretching.
+                [(j as f32) / (segs as f32) * 2.0 * std::f32::consts::PI * ri,
+                 len_of[i]],
             ));
         }
         rings.push(ring);

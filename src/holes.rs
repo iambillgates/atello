@@ -624,6 +624,36 @@ fn splice_steiner(
     splice_hole(&m2, hole, hi, host + 1)
 }
 
+/// Triangulate an existing face without changing its boundary. Bevel must
+/// keep every hole and cannot insert a Steiner point on a neighbouring
+/// face's edge. Return indices into the concatenation of the input rings.
+pub(crate) fn triangulate_face(rings: &[Vec<(f32, f32)>]) -> Option<Vec<[usize; 3]>> {
+    let (outer, holes) = rings.split_first()?;
+    let mut merged: Vec<_> = outer
+        .iter()
+        .map(|&p| MVert {
+            p,
+            kind: EdgeKind::Outer,
+        })
+        .collect();
+    let mut ids: Vec<_> = (0..outer.len()).collect();
+    let mut base = outer.len();
+    for hole in holes {
+        let (hi, mi) = find_bridge(hole, &merged, outer, holes)?;
+        merged = splice_hole(&merged, hole, hi, mi);
+        let back = ids[mi];
+        let path = (0..=hole.len()).map(|i| base + (hi + i) % hole.len());
+        ids.splice(mi + 1..mi + 1, path.chain(std::iter::once(back)));
+        base += hole.len();
+    }
+    let pts: Vec<_> = merged.iter().map(|v| v.p).collect();
+    let tris = triangulate_merged(&pts);
+    if tris.len() + 2 != pts.len() || !triangulation_ok(&tris, &merged) {
+        return None;
+    }
+    Some(tris.into_iter().map(|t| t.map(|i| ids[i])).collect())
+}
+
 /// Bridge every hole in `holes` into the merged polygon, in order.
 /// Returns the merged polygon and the holes that were actually spliced
 /// (a hole with no valid bridge is silently dropped).

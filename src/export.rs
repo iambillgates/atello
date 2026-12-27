@@ -6,6 +6,8 @@
 //! output back with the `gltf` crate in the smoke test.
 
 use crate::mesh::{Mesh, Scene};
+use crate::texture::{encode_base_color, encode_png_rgb, generate, TEXTURE_SIZE};
+use std::collections::HashMap;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
@@ -40,13 +42,21 @@ fn mesh_json(
     mesh: &Mesh,
     bin_offset: usize,
     view_base: usize,
+    acc_base: usize,
     mat_index: usize,
 ) -> (Value, usize, usize) {
     let pos_bytes = mesh.positions.len() * 12;
     let nrm_bytes = mesh.normals.len() * 12;
     let uv_bytes = mesh.uvs.len() * 8;
     let col_bytes = mesh.colors.len() * 12;
-    let idx_bytes = mesh.indices.len() * 4;
+    // uint16 indices when the vertex count allows (saves ~2 B/index,
+    // zero quality loss); padded to 4-byte alignment for the next view.
+    let idx_u16 = mesh.positions.len() <= u16::MAX as usize + 1;
+    let idx_bytes = if idx_u16 {
+        (mesh.indices.len() * 2 + 3) & !3
+    } else {
+        mesh.indices.len() * 4
+    };
     let has_colors = !mesh.colors.is_empty();
     // BufferViews: POSITION, NORMAL, TEXCOORD_0, [COLOR_0], indices.
     let mut views = Vec::new();
@@ -78,11 +88,15 @@ fn mesh_json(
     views.push(idx_view);
 
     // Accessor indices: POSITION, NORMAL, TEXCOORD_0, [COLOR_0], indices.
-    let base = view_base;
+    // NOTE: accessor index != bufferView index once an instanced part has
+    // inserted its 3 TRS accessors/views; keep the two bases separate.
+    // (Round-2 bug: bases conflated -> every part after the first instanced
+    // one pointed at the wrong accessors; Three.js rejected the GLB.)
+    let base = acc_base;
     let idx_view_idx = if has_colors { base + 4 } else { base + 3 };
     let mut accessors = vec![
         json!({
-            "bufferView": base,
+            "bufferView": view_base,
             "componentType": 5126,
             "count": mesh.positions.len(),
             "type": "VEC3",
@@ -90,13 +104,13 @@ fn mesh_json(
             "min": mesh_bbox_min(mesh),
         }),
         json!({
-            "bufferView": base + 1,
+            "bufferView": view_base + 1,
             "componentType": 5126,
             "count": mesh.normals.len(),
             "type": "VEC3",
         }),
         json!({
-            "bufferView": base + 2,
+            "bufferView": view_base + 2,
             "componentType": 5126,
             "count": mesh.uvs.len(),
             "type": "VEC2",
@@ -104,15 +118,15 @@ fn mesh_json(
     ];
     if has_colors {
         accessors.push(json!({
-            "bufferView": base + 3,
+            "bufferView": view_base + 3,
             "componentType": 5126,
             "count": mesh.colors.len(),
             "type": "VEC3",
         }));
     }
     accessors.push(json!({
-        "bufferView": idx_view_idx,
-        "componentType": 5125,
+        "bufferView": if has_colors { view_base + 4 } else { view_base + 3 },
+        "componentType": if idx_u16 { 5123 } else { 5125 },
         "count": mesh.indices.len(),
         "type": "SCALAR",
     }));
@@ -142,16 +156,20 @@ fn mesh_json(
 }
 
 fn mesh_bbox_min(mesh: &Mesh) -> [f32; 3] {
+    // POSITION accessor min/max must describe the stored (base) geometry,
+    // NOT the instanced extent mesh.bbox() returns. Strip instances first.
+    let mut base = mesh.clone(); base.instances.clear();
     // Z-up bbox (lo, hi) -> Y-up: min = (x0, z0, -y1).
-    match mesh.bbox() {
+    match base.bbox() {
         Some((lo, hi)) => [lo[0], lo[2], -hi[1]],
         None => [0.0, 0.0, 0.0],
     }
 }
 
 fn mesh_bbox_max(mesh: &Mesh) -> [f32; 3] {
+    let mut base = mesh.clone(); base.instances.clear();
     // Z-up bbox (lo, hi) -> Y-up: max = (x1, z1, -y0).
-    match mesh.bbox() {
+    match base.bbox() {
         Some((lo, hi)) => [hi[0], hi[2], -lo[1]],
         None => [0.0, 0.0, 0.0],
     }
@@ -160,29 +178,49 @@ fn mesh_bbox_max(mesh: &Mesh) -> [f32; 3] {
 /// Write a scene to a `.glb` file (glTF 2.0). Only exported parts
 /// (names not starting with `_`) are written.
 ///
-/// Materials with a procedural `texture` get a `baseColorTexture` (the
-/// kind's colour image, tinted by `baseColorFactor`) and a
-/// `normalTexture` (the kind's normal map, derived from the same
-/// heightfield). Texture images are generated once per kind, embedded
-/// as PNGs in the BIN chunk, and shared by every material using that
-/// kind. Materials with a non-zero `emissive` get `emissiveFactor`
-/// (linear, like `baseColorFactor`).
+/// Procedural images are shared by (kind, seed), in first-use order.
+/// Tint, metallic and roughness remain factors. Scale is baked into
+/// TEXCOORD_0, so all maps use the same coordinates in plain glTF.
 pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
     let parts = scene.exported();
     if parts.is_empty() {
         return Err("nothing to export (no non-local parts)".to_string());
     }
 
-    // Procedural texture kinds used by any exported part, in first-use
-    // order. Each kind contributes two textures: a colour image and a
-    // normal map.
-    let mut used_textures: Vec<crate::texture::TextureKind> = Vec::new();
+    // Preserve image order and deduplicate by content even across kinds
+    // (for example the common normal map of alpha cards).
+    let mut unique_images: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut tex_index = HashMap::new();
     for part in &parts {
-        if let Some(kind) = part.material.texture {
-            if !used_textures.contains(&kind) {
-                used_textures.push(kind);
-            }
+        let mat = &part.material;
+        mat.validate_scale(&part.mesh)?;
+        let Some(kind) = mat.texture else { continue };
+        let key = (kind, mat.texture_seed);
+        if tex_index.contains_key(&key) {
+            continue;
         }
+        let maps = generate(kind, mat.texture_seed);
+        let label = if mat.texture_seed == 0 {
+            kind.name().to_owned()
+        } else {
+            format!("{}_{}", kind.name(), mat.texture_seed)
+        };
+        let mut add = |suffix: &str, png: Vec<u8>| {
+            if let Some(i) = unique_images.iter().position(|(_, b)| *b == png) {
+                return i;
+            }
+            unique_images.push((format!("{label}_{suffix}"), png));
+            unique_images.len() - 1
+        };
+        let n = TEXTURE_SIZE as u32;
+        let color = add("baseColor", encode_base_color(kind, &maps.rgba)?);
+        let normal = add("normal", encode_png_rgb(&maps.normal, n, n)?);
+        let mr = if let Some(data) = maps.metallic_roughness {
+            Some(add("metallicRoughness", encode_png_rgb(&data, n, n)?))
+        } else {
+            None
+        };
+        tex_index.insert(key, (color, normal, mr));
     }
 
     // Build BIN chunk bytes first (positions, normals, uvs, indices per part).
@@ -195,11 +233,13 @@ pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
     // Running bufferView/accessor index (views per mesh vary when a mesh
     // has per-vertex colours: 4 normally, 5 with COLOR_0).
     let mut view_base: usize = 0;
+    let mut acc_base: usize = 0;
 
     for (i, part) in parts.iter().enumerate() {
         let mesh = &part.mesh;
-        let (part_json, _end, view_count) = mesh_json(mesh, bin.len(), view_base, i);
+        let (part_json, _end, view_count) = mesh_json(mesh, bin.len(), view_base, acc_base, i);
         view_base += view_count;
+        acc_base += view_count;
         // Append binary data in the same order the views describe.
         // Positions/normals are converted Z-up -> Y-up for glTF.
         for p in &mesh.positions {
@@ -214,7 +254,8 @@ pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
             bin.extend_from_slice(&q[1].to_le_bytes());
             bin.extend_from_slice(&q[2].to_le_bytes());
         }
-        for uv in &mesh.uvs {
+        for &uv in &mesh.uvs {
+            let uv = part.material.texture_uv(uv);
             bin.extend_from_slice(&uv[0].to_le_bytes());
             bin.extend_from_slice(&uv[1].to_le_bytes());
         }
@@ -225,8 +266,17 @@ pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
             bin.extend_from_slice(&srgb_to_linear(c[1]).to_le_bytes());
             bin.extend_from_slice(&srgb_to_linear(c[2]).to_le_bytes());
         }
-        for idx in &mesh.indices {
-            bin.extend_from_slice(&idx.to_le_bytes());
+        if mesh.positions.len() <= u16::MAX as usize + 1 {
+            for idx in &mesh.indices {
+                bin.extend_from_slice(&(*idx as u16).to_le_bytes());
+            }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
+        } else {
+            for idx in &mesh.indices {
+                bin.extend_from_slice(&idx.to_le_bytes());
+            }
         }
         if let Some(vs) = part_json.get("bufferViews").and_then(|v| v.as_array()) {
             buffer_views.extend(vs.iter().cloned());
@@ -248,13 +298,20 @@ pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
         });
         // Procedural texture: colour image as baseColorTexture,
         // normal map as normalTexture. Texture indices are assigned
-        // below (two per kind: colour then normal), in the same
-        // first-use order as `used_textures`.
+        // from `tex_index` (deduped by image content).
         if let Some(kind) = mat.texture {
-            let k = used_textures.iter().position(|t| *t == kind).unwrap();
-            mat_json["pbrMetallicRoughness"]["baseColorTexture"] =
-                json!({ "index": 2 * k });
-            mat_json["normalTexture"] = json!({ "index": 2 * k + 1 });
+            if kind.is_alpha() {
+                mat_json["alphaMode"] = json!("MASK");
+                mat_json["alphaCutoff"] = json!(0.45);
+                mat_json["doubleSided"] = json!(true);
+            }
+            let (color, normal, mr) = tex_index[&(kind, mat.texture_seed)];
+            mat_json["pbrMetallicRoughness"]["baseColorTexture"] = json!({ "index": color });
+            mat_json["normalTexture"] = json!({ "index": normal });
+            if let Some(index) = mr {
+                mat_json["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+                    json!({ "index": index });
+            }
         }
         // Emissive colour (linear, like baseColorFactor). Omitted when
         // black (the glTF default), so plain materials stay unchanged.
@@ -266,47 +323,91 @@ pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
             ]);
         }
         materials.push(mat_json);
-        nodes.push(json!({
+        let mut node = json!({
             "name": part.name,
             "mesh": i,
+        });
+        // EXT_mesh_gpu_instancing (experiment): per-instance TRS.
+        // Instance matrices are Z-up; convert R_yup = C * R_zup * C^-1
+        // with C: (x,y,z)->(x,z,-y), translation likewise.
+        if !mesh.instances.is_empty() {
+            let c = glam::Mat4::from_cols(
+                glam::Vec4::new(1.0, 0.0, 0.0, 0.0),
+                glam::Vec4::new(0.0, 0.0, -1.0, 0.0),
+                glam::Vec4::new(0.0, 1.0, 0.0, 0.0),
+                glam::Vec4::new(0.0, 0.0, 0.0, 1.0),
+            );
+            let mut translations: Vec<[f32; 3]> = Vec::new();
+            let mut rotations: Vec<[f32; 4]> = Vec::new();
+            let mut scales: Vec<[f32; 3]> = Vec::new();
+            for m in &mesh.instances {
+                let yup = c * *m * c.inverse();
+                let (s, q, t) = yup.to_scale_rotation_translation();
+                translations.push(t.to_array());
+                rotations.push([q.x, q.y, q.z, q.w]);
+                scales.push(s.to_array());
+            }
+            let mut attrs = serde_json::Map::new();
+            for (name, data, ty) in [
+                ("TRANSLATION", translations.iter().flat_map(|v| *v).collect::<Vec<f32>>(), "VEC3"),
+                ("ROTATION", rotations.iter().flat_map(|v| *v).collect::<Vec<f32>>(), "VEC4"),
+                ("SCALE", scales.iter().flat_map(|v| *v).collect::<Vec<f32>>(), "VEC3"),
+            ] {
+                while bin.len() % 4 != 0 { bin.push(0); }
+                let view_index = buffer_views.len();
+                buffer_views.push(json!({
+                    "buffer": 0, "byteOffset": bin.len(),
+                    "byteLength": data.len() * 4,
+                }));
+                for v in &data { bin.extend_from_slice(&v.to_le_bytes()); }
+                let acc_index = accessors.len();
+                accessors.push(json!({
+                    "bufferView": view_index, "componentType": 5126,
+                    "count": mesh.instances.len(), "type": ty,
+                }));
+                attrs.insert(name.to_string(), json!(acc_index));
+            }
+            node["extensions"] = json!({
+                "EXT_mesh_gpu_instancing": { "attributes": attrs }
+            });
+            // 3 TRS views/accessors were just appended; advance both bases
+            // or the NEXT part's mesh_json points into this part's TRS data.
+            view_base += 3;
+            acc_base += 3;
+        }
+        nodes.push(node);
+    }
+
+    // Append the deduped procedural texture images to the BIN chunk
+    // (after all mesh data). Each unique image gets its own bufferView
+    // (4-byte aligned), image entry and texture entry; all share one
+    // repeat/linear sampler.
+    let mut images: Vec<Value> = Vec::new();
+    let mut textures: Vec<Value> = Vec::new();
+    for (name, png_bytes) in &unique_images {
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let view_index = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0,
+            "byteOffset": bin.len(),
+            "byteLength": png_bytes.len(),
+        }));
+        bin.extend_from_slice(png_bytes);
+        images.push(json!({
+            "name": name,
+            "bufferView": view_index,
+            "mimeType": "image/png",
+        }));
+        textures.push(json!({
+            "sampler": 0,
+            "source": images.len() - 1,
         }));
     }
 
-    // Append the procedural texture images to the BIN chunk (after all
-    // mesh data), one colour + one normal image per kind used. Each
-    // image gets its own bufferView (4-byte aligned), image entry and
-    // texture entry; all share one repeat/linear sampler.
-    let mut images: Vec<Value> = Vec::new();
-    let mut textures: Vec<Value> = Vec::new();
-    for kind in &used_textures {
-        for (suffix, png_bytes) in [
-            ("baseColor", crate::texture::color_png(*kind)?),
-            ("normal", crate::texture::normal_png(*kind)?),
-        ] {
-            // Pad the BIN chunk to a 4-byte boundary first.
-            while bin.len() % 4 != 0 {
-                bin.push(0);
-            }
-            let view_index = buffer_views.len();
-            buffer_views.push(json!({
-                "buffer": 0,
-                "byteOffset": bin.len(),
-                "byteLength": png_bytes.len(),
-            }));
-            bin.extend_from_slice(&png_bytes);
-            images.push(json!({
-                "name": format!("{}_{}", kind.name(), suffix),
-                "bufferView": view_index,
-                "mimeType": "image/png",
-            }));
-            textures.push(json!({
-                "sampler": 0,
-                "source": images.len() - 1,
-            }));
-        }
-    }
-
     let total_bin_len = bin.len();
+    let any_instances = parts.iter().any(|p| !p.mesh.instances.is_empty());
     let mut doc = json!({
         "asset": { "version": "2.0", "generator": "atello 0.3.0" },
         "scene": 0,
@@ -318,6 +419,9 @@ pub fn write_glb(scene: &Scene, path: &Path) -> Result<(), String> {
         "bufferViews": buffer_views,
         "buffers": [{ "byteLength": total_bin_len }],
     });
+    if any_instances {
+        doc["extensionsUsed"] = json!(["EXT_mesh_gpu_instancing"]);
+    }
     if !images.is_empty() {
         doc["images"] = json!(images);
         doc["textures"] = json!(textures);
@@ -369,10 +473,12 @@ pub fn write_stl(scene: &Scene, path: &Path) -> Result<(), String> {
     let mut out: Vec<u8> = Vec::new();
     out.extend_from_slice(b"Atello 0.3.0 binary STL");
     out.resize(80, 0);
-    let total_tris: u32 = parts.iter().map(|p| p.mesh.face_count() as u32).sum();
+    let total_tris: u32 = parts.iter()
+        .map(|p| (p.mesh.face_count() * p.mesh.instances.len().max(1)) as u32).sum();
     out.extend_from_slice(&total_tris.to_le_bytes());
     for part in parts {
-        let m = &part.mesh;
+        let baked = part.mesh.bake();
+        let m = &baked;
         for tri in m.indices.chunks_exact(3) {
             let a = zup_to_yup(m.positions[tri[0] as usize]);
             let b = zup_to_yup(m.positions[tri[1] as usize]);
@@ -400,7 +506,8 @@ pub fn write_obj(scene: &Scene, path: &Path) -> Result<(), String> {
     text.push_str("# Atello 0.3.0\n");
     let mut vbase = 1usize;
     for part in parts {
-        let m = &part.mesh;
+        let baked = part.mesh.bake();
+        let m = &baked;
         text.push_str(&format!("o {}\n", part.name));
         for p in &m.positions {
             let q = zup_to_yup(*p);
